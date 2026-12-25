@@ -132,6 +132,7 @@ export const pinterestSyncRuns = sqliteTable(
   },
   (table) => ({
     householdStartedIdx: index("idx_pinterest_sync_runs_household_started").on(table.householdId, table.startedAt),
+    householdStatusStartedIdx: index("idx_pinterest_sync_runs_household_status_started").on(table.householdId, table.status, table.startedAt),
   }),
 );
 
@@ -327,6 +328,7 @@ export const householdRecipeReviews = sqliteTable(
     recipeCreatedIdx: index("idx_household_recipe_reviews_recipe_created").on(table.recipeId, table.createdAt),
     eventIdUniqueIdx: uniqueIndex("idx_household_recipe_reviews_event_unique").on(table.eventId),
     eatenOnIdx: index("idx_household_recipe_reviews_eaten_on").on(table.eatenOn),
+    householdReviewerIdx: index("idx_household_recipe_reviews_household_reviewer").on(table.householdId, table.reviewedByClerkUserId),
     reviewerIdx: index("idx_household_recipe_reviews_reviewer").on(table.reviewedByClerkUserId),
   }),
 );

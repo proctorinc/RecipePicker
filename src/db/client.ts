@@ -33,6 +33,7 @@ export function createDatabase(sqlitePath?: string): DatabaseHandle {
     sqlite.pragma("journal_mode = WAL");
 
     const db = drizzle(sqlite, { schema });
+    enableAsyncTransactions(db, sqlite);
 
     return {
       db,
@@ -42,7 +43,7 @@ export function createDatabase(sqlitePath?: string): DatabaseHandle {
           sqlite.close();
         },
         async transaction<T>(work: (tx: DatabaseTransactionClient) => T) {
-          return db.transaction((tx) => work(tx as DatabaseTransactionClient));
+          return db.transaction((tx) => work(tx as unknown as DatabaseTransactionClient));
         },
       },
       targetLabel: config.targetLabel,
@@ -68,4 +69,47 @@ export function createDatabase(sqlitePath?: string): DatabaseHandle {
     },
     targetLabel: config.targetLabel,
   };
+}
+
+/**
+ * better-sqlite3 rejects async transaction callbacks and leaves whatever runs
+ * after the first `await` outside the transaction. Turso accepts them, so give
+ * the local driver the same behavior. Synchronous callbacks stay synchronous.
+ */
+function enableAsyncTransactions(db: BetterSqliteDatabase, sqlite: BetterSqlite3.Database) {
+  const rollback = () => {
+    if (sqlite.inTransaction) sqlite.exec("ROLLBACK");
+  };
+
+  db.transaction = ((work: (tx: BetterSqliteDatabase) => unknown) => {
+    sqlite.exec("BEGIN IMMEDIATE");
+
+    let result: unknown;
+    try {
+      result = work(db);
+      if (!(result instanceof Promise)) {
+        sqlite.exec("COMMIT");
+        return result;
+      }
+    } catch (error) {
+      rollback();
+      throw error;
+    }
+
+    return result.then(
+      (value) => {
+        try {
+          sqlite.exec("COMMIT");
+        } catch (error) {
+          rollback();
+          throw error;
+        }
+        return value;
+      },
+      (error: unknown) => {
+        rollback();
+        throw error;
+      },
+    );
+  }) as unknown as BetterSqliteDatabase["transaction"];
 }

@@ -1,0 +1,2 @@
+CREATE INDEX `idx_household_recipe_reviews_household_reviewer` ON `household_recipe_reviews` (`household_id`,`reviewed_by_clerk_user_id`);--> statement-breakpoint
+CREATE INDEX `idx_pinterest_sync_runs_household_status_started` ON `pinterest_sync_runs` (`household_id`,`status`,`started_at`);
