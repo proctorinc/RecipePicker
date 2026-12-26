@@ -118,7 +118,7 @@ export default async function PinterestSettingsPage({
         <CardHeader>
           <CardTitle>Pinterest</CardTitle>
           <CardDescription>
-            Connect an account to choose boards and import recipes.
+            Optional. Connect an account to bring in recipes from your boards.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 lg:grid-cols-[1fr_minmax(280px,360px)]">
@@ -176,7 +176,7 @@ export default async function PinterestSettingsPage({
               <CardTitle>Sync</CardTitle>
               <CardDescription>
                 {connection.status === "not_connected"
-                  ? "Connect Pinterest to start syncing boards."
+                  ? "Once connected, new pins from your chosen boards are added for you."
                   : `New pin checks run ${syncFrequency}; a full sync runs nightly, shortly after midnight in the kitchen time zone.`}
               </CardDescription>
             </div>

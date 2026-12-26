@@ -1,10 +1,12 @@
 export {
   extractRecipeFromHtml,
+  extractRecipeFromPastedText,
   extractRecipeWithFallbacks,
   fetchRecipePage,
   type ExtractionAttempt,
   type ExtractionConfidence,
   type ExtractionStrategy,
+  type FetchFailureKind,
   type FetchStrategy,
   type ExtractionResult,
   type ExtractionStatus,

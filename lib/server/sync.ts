@@ -424,11 +424,21 @@ async function planPinPage(db: Db, args: {
   const storedByPinterestId = new Map(pagePins.map((row) => [row.pin.pinterestPinId, row]));
   const urlKeyOwners = new Map(urlOwners.map((row) => [row.sourceUrlKey!, row]));
 
-  // Older and personal pins have no key. They only matter when this page brings an unknown URL.
+  // Recipes people added by link own their URL too, so a Pin of the same page adds nothing.
+  const addedByLink = urlKeys.length === 0 ? [] : await db.select({
+    recipeId: householdRecipes.recipeId, sourceUrlKey: householdRecipes.sourceUrlKey,
+  }).from(householdRecipes).where(and(
+    eq(householdRecipes.householdId, householdId),
+    inArray(householdRecipes.sourceUrlKey, urlKeys),
+    isNull(householdRecipes.removedAt),
+  ));
+  const recipeIdByAddedUrl = new Map(addedByLink.map((row) => [row.sourceUrlKey!, row.recipeId]));
+
+  // Older pins have no key. They only matter when this page brings an unknown URL.
   const unkeyedRecipes = new Map<string, string>();
   const hasUnknownUrl = pins.some((pin) => {
     const key = urlKeyByPinterestId.get(pin.id);
-    return key && !storedByPinterestId.get(pin.id)?.recipeId && !urlKeyOwners.has(key);
+    return key && !storedByPinterestId.get(pin.id)?.recipeId && !urlKeyOwners.has(key) && !recipeIdByAddedUrl.has(key);
   });
   if (hasUnknownUrl) {
     const rows = await db.select({ link: householdPins.link, recipeId: householdRecipes.recipeId }).from(householdPins)
@@ -459,7 +469,7 @@ async function planPinPage(db: Db, args: {
     // A different Pin can point at the same recipe URL. Keep the original
     // recipe and its user-managed metadata unchanged.
     const key = urlKeyByPinterestId.get(pin.id);
-    const sameUrlRecipeId = key ? urlKeyOwners.get(key)?.recipeId ?? unkeyedRecipes.get(key) : undefined;
+    const sameUrlRecipeId = key ? urlKeyOwners.get(key)?.recipeId ?? recipeIdByAddedUrl.get(key) ?? unkeyedRecipes.get(key) : undefined;
     if (sameUrlRecipeId) {
       if (!args.onlyNew) seen.add(sameUrlRecipeId);
       continue;
@@ -1238,6 +1248,7 @@ async function completeSyncJob(
     const recipes = await db.select({
       recipeId: householdRecipes.recipeId,
       removedAt: householdRecipes.removedAt,
+      addedVia: householdRecipes.addedVia,
       pinUpdatedAt: householdPins.updatedAt,
     }).from(householdRecipes)
       .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
@@ -1248,7 +1259,8 @@ async function completeSyncJob(
     for (const recipe of recipes) {
       if (seen.has(recipe.recipeId)) {
         if (recipe.removedAt) restored.push(recipe.recipeId);
-      } else if (!recipe.removedAt && recipe.pinUpdatedAt < run.startedAt) {
+      } else if (!recipe.removedAt && !recipe.addedVia && recipe.pinUpdatedAt < run.startedAt) {
+        // Recipes someone added themselves stay, even after they are unpinned.
         // Pins published from the app during this run may postdate the pages it read.
         removed.push(recipe.recipeId);
       }

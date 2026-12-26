@@ -475,9 +475,13 @@ export const householdRecipes = sqliteTable(
     householdId: text("household_id")
       .notNull()
       .references(() => households.householdId),
-    pinId: text("pin_id")
-      .notNull()
-      .references(() => householdPins.pinId),
+    // Only recipes that are on Pinterest have a pin.
+    pinId: text("pin_id").references(() => householdPins.pinId),
+    // How a person added this recipe ("url" or "manual"). Null when it only came from a
+    // Pinterest sync, which may then remove it again.
+    addedVia: text("added_via"),
+    sourceUrl: text("source_url"),
+    sourceUrlKey: text("source_url_key"),
     title: text("title"),
     description: text("description"),
     imageUrl: text("image_url"),
@@ -491,6 +495,9 @@ export const householdRecipes = sqliteTable(
   },
   (table) => ({
     pinIdUniqueIdx: uniqueIndex("idx_household_recipes_pin_id_unique").on(table.pinId),
+    householdSourceUrlKeyUniqueIdx: uniqueIndex("idx_household_recipes_household_source_url_key_unique")
+      .on(table.householdId, table.sourceUrlKey)
+      .where(sql`${table.sourceUrlKey} IS NOT NULL`),
     householdIdx: index("idx_household_recipes_household_id").on(table.householdId),
     householdUpdatedIdx: index("idx_household_recipes_household_updated").on(table.householdId, table.updatedAt),
     householdFlaggedUpdatedIdx: index("idx_household_recipes_household_flagged_updated").on(table.householdId, table.isFlagged, table.updatedAt),
@@ -635,9 +642,8 @@ export const householdRecipeSources = sqliteTable(
     householdId: text("household_id")
       .notNull()
       .references(() => households.householdId),
-    pinId: text("pin_id")
-      .notNull()
-      .references(() => householdPins.pinId),
+    recipeId: text("recipe_id").references((): AnySQLiteColumn => householdRecipes.recipeId),
+    pinId: text("pin_id").references(() => householdPins.pinId),
     originalUrl: text("original_url").notNull(),
     finalUrl: text("final_url"),
     fetchStatus: text("fetch_status").notNull(),
@@ -646,6 +652,7 @@ export const householdRecipeSources = sqliteTable(
     fetchedAt: text("fetched_at").notNull(),
   },
   (table) => ({
+    recipeFetchedIdx: index("idx_household_recipe_sources_recipe_fetched").on(table.recipeId, table.fetchedAt),
     pinIdIdx: index("idx_household_recipe_sources_pin_id").on(table.pinId),
     pinFetchedIdx: index("idx_household_recipe_sources_pin_fetched").on(table.pinId, table.fetchedAt),
     fetchedAtIdx: index("idx_household_recipe_sources_fetched_at").on(table.fetchedAt),
@@ -692,9 +699,8 @@ export const householdRecipeExtractions = sqliteTable(
     householdId: text("household_id")
       .notNull()
       .references(() => households.householdId),
-    pinId: text("pin_id")
-      .notNull()
-      .references(() => householdPins.pinId),
+    recipeId: text("recipe_id").references((): AnySQLiteColumn => householdRecipes.recipeId),
+    pinId: text("pin_id").references(() => householdPins.pinId),
     sourceId: text("source_id").references(() => householdRecipeSources.sourceId),
     status: text("status").notNull(),
     method: text("method"),
@@ -713,6 +719,7 @@ export const householdRecipeExtractions = sqliteTable(
     createdAt: text("created_at").notNull(),
   },
   (table) => ({
+    recipeCreatedIdx: index("idx_household_recipe_extractions_recipe_created").on(table.recipeId, table.createdAt),
     pinIdIdx: index("idx_household_recipe_extractions_pin_id").on(table.pinId),
     pinCreatedIdx: index("idx_household_recipe_extractions_pin_created").on(table.pinId, table.createdAt),
     statusIdx: index("idx_household_recipe_extractions_status").on(table.status),
@@ -830,9 +837,8 @@ export const householdRecipeExtractionAttempts = sqliteTable(
     householdId: text("household_id")
       .notNull()
       .references(() => households.householdId),
-    pinId: text("pin_id")
-      .notNull()
-      .references(() => householdPins.pinId),
+    recipeId: text("recipe_id").references((): AnySQLiteColumn => householdRecipes.recipeId),
+    pinId: text("pin_id").references(() => householdPins.pinId),
     sourceId: text("source_id").references(() => householdRecipeSources.sourceId),
     status: text("status").notNull(),
     method: text("method"),
@@ -1154,8 +1160,6 @@ export const householdPinsRelations = relations(householdPins, ({ one, many }) =
     references: [householdBoards.boardId],
   }),
   recipe: one(householdRecipes),
-  recipeSources: many(householdRecipeSources),
-  recipeExtractions: many(householdRecipeExtractions),
 }));
 
 export const householdRecipesRelations = relations(householdRecipes, ({ one, many }) => ({
@@ -1171,6 +1175,8 @@ export const householdRecipesRelations = relations(householdRecipes, ({ one, man
     fields: [householdRecipes.recipeId],
     references: [householdRecipeInstructions.recipeId],
   }),
+  recipeSources: many(householdRecipeSources),
+  recipeExtractions: many(householdRecipeExtractions),
   events: many(householdRecipeEvents),
   reviews: many(householdRecipeReviews),
   feedback: one(householdRecipeFeedback, {
@@ -1316,9 +1322,9 @@ export const householdRecipeSourcesRelations = relations(householdRecipeSources,
     fields: [householdRecipeSources.householdId],
     references: [households.householdId],
   }),
-  pin: one(householdPins, {
-    fields: [householdRecipeSources.pinId],
-    references: [householdPins.pinId],
+  recipe: one(householdRecipes, {
+    fields: [householdRecipeSources.recipeId],
+    references: [householdRecipes.recipeId],
   }),
   recipeInstructions: many(householdRecipeInstructions),
   recipeExtractions: many(householdRecipeExtractions),
@@ -1347,9 +1353,9 @@ export const householdRecipeExtractionsRelations = relations(householdRecipeExtr
     fields: [householdRecipeExtractions.householdId],
     references: [households.householdId],
   }),
-  pin: one(householdPins, {
-    fields: [householdRecipeExtractions.pinId],
-    references: [householdPins.pinId],
+  recipe: one(householdRecipes, {
+    fields: [householdRecipeExtractions.recipeId],
+    references: [householdRecipes.recipeId],
   }),
   source: one(householdRecipeSources, {
     fields: [householdRecipeExtractions.sourceId],
@@ -1407,9 +1413,9 @@ export const householdRecipeExtractionAttemptsRelations = relations(householdRec
     fields: [householdRecipeExtractionAttempts.householdId],
     references: [households.householdId],
   }),
-  pin: one(householdPins, {
-    fields: [householdRecipeExtractionAttempts.pinId],
-    references: [householdPins.pinId],
+  recipe: one(householdRecipes, {
+    fields: [householdRecipeExtractionAttempts.recipeId],
+    references: [householdRecipes.recipeId],
   }),
   source: one(householdRecipeSources, {
     fields: [householdRecipeExtractionAttempts.sourceId],

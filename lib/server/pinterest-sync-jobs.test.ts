@@ -207,6 +207,22 @@ describe("Pinterest sync jobs", () => {
     expect((await readRecipes()).map((row) => row.pinterestPinId)).toEqual(["a"]);
   });
 
+  it("leaves recipes added by link alone: no duplicate from a Pin, no removal when unpinned", async () => {
+    boards = { one: [{ items: [pin("a")] }], two: [{ items: [] }] };
+    await sync();
+    await withDb(async (db) => {
+      await db.update(householdRecipes).set({ addedVia: "url" }).run();
+      await db.insert(householdRecipes).values({
+        recipeId: "linked", householdId: HOUSEHOLD, addedVia: "url", sourceUrl: "https://example.com/soup",
+        sourceUrlKey: "https://example.com/soup", createdAt: OLD, updatedAt: OLD,
+      }).run();
+    });
+    boards.one = [{ items: [pin("soup", "https://example.com/soup?utm_source=x")] }];
+    await sync();
+    const recipes = await withDb((db) => db.select().from(householdRecipes));
+    expect(recipes.map((row) => row.removedAt)).toEqual([null, null]);
+  });
+
   it("skips a missing board, keeps its recipes, and syncs the others", async () => {
     boards = { one: [{ items: [pin("a")] }], two: [{ items: [pin("d")] }] };
     await sync();

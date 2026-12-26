@@ -1,3 +1,4 @@
+import { ADDED_HERE_BOARD } from "@/lib/recipe-board-filter";
 import { RecipeOpsTable } from "@/components/recipe-ops-table";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
@@ -27,12 +28,15 @@ export default async function RecipeSettingsPage({
     getRecipeParseJobSummaries(),
   ]);
   const boardLabelById = new Map(boards.map((board) => [board.boardId, board.name ?? board.boardId]));
-  const boardOptions = [...new Set(items.map((item) => item.boardId))]
+  const boardOptions = [...new Set(items.flatMap((item) => item.boardId ?? []))]
     .sort((left, right) => (boardLabelById.get(left) ?? left).localeCompare(boardLabelById.get(right) ?? right))
     .map((boardId) => ({
       value: boardId,
       label: boardLabelById.get(boardId) ?? boardId,
     }));
+  if (items.some((item) => item.boardId === null)) {
+    boardOptions.unshift({ value: ADDED_HERE_BOARD, label: "Added here" });
+  }
 
   return (
     <div className="space-y-6">

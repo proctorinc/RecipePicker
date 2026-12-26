@@ -2,15 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { Plus } from "lucide-react";
+
+import { AppTransitionLink } from "@/components/app-transition-link";
 import { FeedLoadError } from "@/components/feed-load-error";
 import {
   FeedCardSkeleton,
   FeedCardsSkeleton,
 } from "@/components/loading-skeletons";
 import { PinCard } from "@/components/pin-card";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
 import { appendFeedPage, fetchFeedPage } from "@/lib/feed-client";
-import type { FeedFilters } from "@/lib/feed-filters";
+import { hasActiveFeedFilters, type FeedFilters } from "@/lib/feed-filters";
 import {
   buildFeedColumns,
   buildFeedLoadingSkeletons,
@@ -26,6 +31,7 @@ type HomeFeedProps = {
   tagId?: string;
   isSearching?: boolean;
   onPageChange: (page: FeedPinsPage) => void;
+  canConnectPinterest: boolean;
 };
 
 export function HomeFeed({
@@ -35,6 +41,7 @@ export function HomeFeed({
   tagId,
   isSearching = false,
   onPageChange,
+  canConnectPinterest,
 }: HomeFeedProps) {
   const { items, hasMore } = page;
   const columnCount = useSyncExternalStore(subscribeToResize, getColumnCount, getServerColumnCount);
@@ -105,6 +112,10 @@ export function HomeFeed({
     return <FeedCardsSkeleton />;
   }
 
+  if (items.length === 0 && !tagId && !query && !hasActiveFeedFilters(filters)) {
+    return <EmptyLibrary canConnectPinterest={canConnectPinterest} />;
+  }
+
   if (items.length === 0) {
     return (
       <Card className="border-dashed border-white/80 bg-white/70">
@@ -166,6 +177,33 @@ export function HomeFeed({
 
     return triggerRecipeId === recipeId ? prefetchSentinelRef : undefined;
   }
+}
+
+function EmptyLibrary({ canConnectPinterest }: { canConnectPinterest: boolean }) {
+  return (
+    <Card className="border-dashed border-white/80 bg-white/70">
+      <CardContent className="flex flex-col items-center gap-4 px-6 py-12 text-center">
+        <div className="space-y-2">
+          <h1 className="font-[family-name:var(--font-serif)] text-3xl font-semibold">Welcome to your kitchen</h1>
+          <p className="text-muted-foreground">Paste links to recipes you like and we&apos;ll save them here.</p>
+        </div>
+        <Button asChild>
+          <AppTransitionLink href="/recipe/new" pendingClassName="opacity-75">
+            <Icon icon={Plus} size="sm" />
+            Add recipes
+          </AppTransitionLink>
+        </Button>
+        {canConnectPinterest ? (
+          <AppTransitionLink
+            href="/settings/pinterest"
+            className="rounded-sm text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            or connect Pinterest
+          </AppTransitionLink>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
 }
 
 function subscribeToResize(onResize: () => void) {

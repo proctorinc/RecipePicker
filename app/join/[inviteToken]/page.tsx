@@ -32,7 +32,7 @@ export default async function JoinHouseholdPage({ params }: { params: Promise<{ 
         description={<>This link expires on <LocalDateTime value={invite.expiresAt} />.</>}
       >
         <p className="text-sm text-muted-foreground">
-          Joining this kitchen will give you access to the same synced boards, recipes, and Pinterest connection state.
+          You&apos;ll share one recipe library with everyone in this kitchen.
           {invite.currentHouseholdName ? ` You will leave ${invite.currentHouseholdName}.` : null}
         </p>
         <ActionForm action={joinHouseholdInviteAction} fields={{ inviteToken }} buttonVariant="default">
@@ -62,7 +62,7 @@ function JoinCard({ title, description, children }: { title: string; description
       <PageShell>
         <PageIntro
           title="Join shared kitchen"
-          description="Accept an invite to share one Pinterest-backed recipe space with another cook."
+          description="Accept the invite to save and cook recipes together."
         />
         <Card className="max-w-2xl bg-white/90">
           <CardHeader>

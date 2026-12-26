@@ -76,7 +76,7 @@ describe("recipe versions", () => {
 
     const detail = await getRecipeDetail("soup");
 
-    expect(detail).toMatchObject({ primaryVersionNumber: 1, ingredients: [{ originalText: "1 onion" }], pin: { pinterestPinId: "pinterest_soup" } });
+    expect(detail).toMatchObject({ primaryVersionNumber: 1, ingredients: [{ originalText: "1 onion" }], canPublishToPinterest: false });
     expect(detail?.versions).toHaveLength(1);
     expect(await kitchen.db.$count(householdRecipeVersions)).toBe(0);
   });

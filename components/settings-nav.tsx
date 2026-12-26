@@ -13,7 +13,7 @@ const elevatedItems = [
   { href: "/settings/recipes", label: "Recipes" },
   { href: "/settings/ingredients", label: "Ingredients" },
   { href: "/settings/ai", label: "AI" },
-  { href: "/settings/pinterest", label: "Pinterest" },
+  { href: "/settings/pinterest", label: "Integrations" },
 ];
 
 export function SettingsNav({

@@ -51,20 +51,6 @@ export default async function SettingsPage() {
     ...(canManageIntegrations
       ? [
           {
-            title: "Pinterest",
-            description: getPinterestDescription(
-              pinterestConnection!.status,
-              syncedBoardCount,
-            ),
-            href: "/settings/pinterest",
-            ctaLabel: getPinterestCta(
-              pinterestConnection!.status,
-              syncedBoardCount,
-            ),
-            emphasized:
-              pinterestConnection!.status !== "active" || syncedBoardCount === 0,
-          },
-          {
             title: "AI",
             description: getAiDescription(
               aiConnection!.status,
@@ -98,6 +84,21 @@ export default async function SettingsPage() {
                 ? "Review ingredients"
                 : "Open ingredients",
             emphasized: ingredientAttentionCount > 0,
+          },
+          {
+            title: "Integrations",
+            description: getPinterestDescription(
+              pinterestConnection!.status,
+              syncedBoardCount,
+            ),
+            href: "/settings/pinterest",
+            ctaLabel: getPinterestCta(
+              pinterestConnection!.status,
+              syncedBoardCount,
+            ),
+            emphasized:
+              pinterestConnection!.status !== "not_connected" &&
+              (pinterestConnection!.status !== "active" || syncedBoardCount === 0),
           },
         ]
       : []),
@@ -202,7 +203,7 @@ function getPinterestDescription(
   syncedBoardCount: number,
 ) {
   if (status === "not_connected") {
-    return "Pinterest isn't connected yet.";
+    return "Optional: connect Pinterest to bring in recipes from your boards.";
   }
 
   if (status !== "active") {
@@ -227,7 +228,7 @@ function getPinterestCta(
   syncedBoardCount: number,
 ) {
   if (status === "not_connected") {
-    return "Connect Pinterest";
+    return "View integrations";
   }
 
   if (status !== "active") {

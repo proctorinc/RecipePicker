@@ -253,25 +253,26 @@ export async function planPinterestSourceRemediation(sqlitePath?: string): Promi
 }
 
 async function deleteDuplicateData(db: Database, recipeIds: string[], pinIds: string[]) {
+  // Extraction history can belong to the recipe, its pin, or both.
+  const owned = sql`(recipe_id IN (${valuesList(recipeIds)}) OR pin_id IN (${valuesList(pinIds)}))`;
   if (recipeIds.length) {
     const recipes = valuesList(recipeIds);
     for (const table of RECIPE_TABLES) {
       await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE recipe_id IN (${recipes})`);
     }
-    await db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${recipes})`);
   }
-  if (pinIds.length) {
-    const pins = valuesList(pinIds);
-    const extractions = sql`SELECT extraction_id FROM household_recipe_extractions WHERE pin_id IN (${pins})`;
-    const sources = sql`SELECT source_id FROM household_recipe_sources WHERE pin_id IN (${pins})`;
+  if (recipeIds.length || pinIds.length) {
+    const extractions = sql`SELECT extraction_id FROM household_recipe_extractions WHERE ${owned}`;
+    const sources = sql`SELECT source_id FROM household_recipe_sources WHERE ${owned}`;
     await db.run(sql`DELETE FROM household_recipe_extraction_feedback WHERE extraction_id IN (${extractions})`);
     await db.run(sql`DELETE FROM household_recipe_parse_job_items WHERE last_extraction_id IN (${extractions})`);
     await db.run(sql`DELETE FROM household_recipe_extraction_attempts WHERE extraction_id IN (${extractions}) OR source_id IN (${sources})`);
     for (const table of PIN_TABLES) {
-      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE pin_id IN (${pins})`);
+      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE ${owned}`);
     }
-    await db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${pins})`);
   }
+  if (recipeIds.length) await db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${valuesList(recipeIds)})`);
+  if (pinIds.length) await db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${valuesList(pinIds)})`);
 }
 
 export async function applyPinterestSourceRemediation(args: {

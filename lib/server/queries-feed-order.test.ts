@@ -56,7 +56,7 @@ beforeEach(async () => {
     }
     if (index % 6 === 0) {
       await db.insert(householdRecipeExtractions).values([false, true].map((lowConfidence, attempt) => ({
-        householdId: "household_1", pinId: `pin_${recipeId}`, status: "extracted", lowConfidence, candidateCount: 1, payloadJson: "{}", createdAt: `2026-06-1${attempt}T00:00:00.000Z`,
+        householdId: "household_1", recipeId, pinId: `pin_${recipeId}`, status: "extracted", lowConfidence, candidateCount: 1, payloadJson: "{}", createdAt: `2026-06-1${attempt}T00:00:00.000Z`,
       })));
     }
     if (index % 2 === 0) {

@@ -44,7 +44,7 @@ export default async function RecipeOpsDetailPage({ params }: { params: Promise<
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline">{detail.boardId}</Badge>
+                <Badge variant="outline">{detail.boardId ?? "Added here"}</Badge>
                 {detail.latestFetchAt ? <Badge variant="outline">Last fetch <LocalDateTime value={detail.latestFetchAt} /></Badge> : null}
               </div>
               <div>

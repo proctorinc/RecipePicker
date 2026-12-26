@@ -19,7 +19,7 @@ const manrope = Manrope({
 export const metadata: Metadata = {
   title: "Recipe Picker",
   description:
-    "Browse Pinterest-sourced recipes and manage sync and extraction flows.",
+    "Save recipes from any website, keep them in one place, and pick what to cook next.",
 };
 
 export default function RootLayout({

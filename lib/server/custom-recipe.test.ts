@@ -91,11 +91,19 @@ describe("createCustomRecipe", () => {
 
     expect(result.published).toBe(false);
     expect(result.publishError).toContain("Check your board");
-    expect((await recipes())[0].pin?.pinterestPinId).toBe(`personal:${result.recipeId}`);
+    expect((await recipes())[0].pin).toBeNull();
 
     await publishPersonalRecipe({ householdId: "home", recipeId: result.recipeId, boardId: "b1" });
     expect((await recipes())[0].pin?.pinterestPinId).toBe("pin_1");
     expect(mockPut).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves without a photo, and refuses a link that is already in the library", async () => {
+    const manual = { ...input(null), imageUrl: null, sourceUrl: "https://example.com/soup?utm_source=x" };
+    await createCustomRecipe(manual);
+    expect((await recipes())[0]).toMatchObject({ pinId: null, imageUrl: null, addedVia: "url", sourceUrlKey: "https://example.com/soup" });
+    expect(mockPut).not.toHaveBeenCalled();
+    await expect(createCustomRecipe({ ...manual, sourceUrl: "https://example.com/soup/" })).rejects.toThrow("already in your library");
   });
 
   it("uploads nothing when the board cannot be published to", async () => {

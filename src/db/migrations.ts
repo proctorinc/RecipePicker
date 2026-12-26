@@ -5,6 +5,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
 import type { DatabaseHandle } from "./client";
+import { detachRecipesFromPlaceholderPins } from "./recipe-origins";
 
 type StatementRunner = { run: (query: SQL) => unknown };
 
@@ -51,15 +52,19 @@ export async function applyMigrations({ db, sqlite }: Pick<DatabaseHandle, "db" 
   for (const migration of migrations) {
     if (appliedHashes.has(migration.hash)) continue;
 
-    await sqlite.transaction(async (tx) => {
-      const runner = tx as unknown as StatementRunner;
-      for (const statement of migration.sql) await runner.run(sql.raw(statement));
-      await runner.run(sql`
-        INSERT INTO __drizzle_migrations (hash, created_at)
-        VALUES (${migration.hash}, ${migration.folderMillis})
-      `);
-    });
+    await sqlite.migrate([
+      // Foreign keys are already off for the whole migration, and pragmas can't change that inside it.
+      ...migration.sql
+        .filter((statement) => !/^\s*PRAGMA foreign_keys/i.test(statement))
+        .map((statement) => ({ sql: statement, args: [] })),
+      {
+        sql: "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)",
+        args: [migration.hash, migration.folderMillis],
+      },
+    ]);
   }
+
+  await detachRecipesFromPlaceholderPins({ sqlite });
 }
 
 async function createMigrationsTable(runner: StatementRunner) {

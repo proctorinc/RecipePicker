@@ -1,10 +1,9 @@
 import { put } from "@vercel/blob";
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq } from "drizzle-orm";
+import { and, eq, lt } from "drizzle-orm";
 
 import { openDatabase } from "@/lib/server/database";
 import {
-  householdBoards,
   householdPins,
   householdRecipeIngredients,
   householdRecipeIngredientMeasurements,
@@ -25,12 +24,13 @@ import {
 import { safeFetch } from "@/lib/server/safe-fetch";
 import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limits";
 import { getPublicRecipeUrl } from "@/lib/public-recipe-url";
+import { findRecipesByUrlKey, releaseRemovedRecipeUrls } from "@/lib/server/recipe-urls";
+import { normalizeRecipeSourceUrl } from "@/lib/recipe-source-url";
 
 const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
 const PUBLISH_CLAIM_TTL_MS = 5 * 60 * 1000;
-const PUBLISHING_PREFIX = "personal:publishing:";
-
-type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
+type DatabaseHandle = Awaited<ReturnType<typeof openDatabase>>;
+type Database = DatabaseHandle["db"];
 type RecipeImage = { bytes: Buffer; contentType: string };
 
 export type CustomRecipeInput = {
@@ -61,25 +61,32 @@ export type CreateCustomRecipeResult = {
  * live Pin that points at a recipe which does not exist.
  */
 export async function createCustomRecipe(input: CustomRecipeInput): Promise<CreateCustomRecipeResult> {
-  const { db, sqlite } = await openDatabase();
+  const handle = await openDatabase();
+  const { db, sqlite } = handle;
 
   try {
     if (input.boardId) await requirePublishableBoard(db, input.householdId, input.boardId);
+    const urlKey = normalizeRecipeSourceUrl(input.sourceUrl);
+    if (urlKey && (await findRecipesByUrlKey(db, input.householdId, [urlKey])).get(urlKey)?.removedAt === null) {
+      throw new UserFacingError("A recipe with that link is already in your library.");
+    }
 
-    const image = await loadRecipeImage(input.imageFile, input.imageUrl);
-    const imageUrl = await uploadRecipeImage(image);
+    const image = input.imageFile || input.imageUrl || input.boardId
+      ? await loadRecipeImage(input.imageFile, input.imageUrl)
+      : null;
+    const imageUrl = image ? await uploadRecipeImage(image) : null;
     let recipeId: string;
     try {
-      recipeId = await savePersonalRecipe(sqlite, input, imageUrl);
+      recipeId = await savePersonalRecipe(sqlite, input, imageUrl, urlKey);
     } catch (error) {
-      await deleteUploadedImage(imageUrl);
+      if (imageUrl) await deleteUploadedImage(imageUrl);
       throw error;
     }
 
-    if (!input.boardId) return { recipeId, published: false, publishError: null };
+    if (!input.boardId || !image) return { recipeId, published: false, publishError: null };
 
     try {
-      await publishRecipe(db, { householdId: input.householdId, recipeId, boardId: input.boardId, image });
+      await publishRecipe(handle, { householdId: input.householdId, recipeId, boardId: input.boardId, image });
       return { recipeId, published: true, publishError: null };
     } catch (error) {
       if (!isUserFacingError(error)) logError("recipe.publish_after_save_failed", error, { target: { recipeId } });
@@ -95,14 +102,13 @@ export async function createCustomRecipe(input: CustomRecipeInput): Promise<Crea
 }
 
 async function savePersonalRecipe(
-  sqlite: Awaited<ReturnType<typeof openDatabase>>["sqlite"],
+  sqlite: DatabaseHandle["sqlite"],
   input: CustomRecipeInput,
-  imageUrl: string,
+  imageUrl: string | null,
+  urlKey: string | null,
 ) {
   const recipeId = createId();
   const now = new Date().toISOString();
-  const personalBoardId = `personal:${input.householdId}`;
-  const pinId = `personal:${input.householdId}:${recipeId}`;
   const rawRecipe = {
     source: input.sourceUrl ? "url_import" : "manual",
     createdInApp: true,
@@ -110,52 +116,19 @@ async function savePersonalRecipe(
 
   await sqlite.transaction(async (transaction) => {
     const tx = transaction as unknown as Database;
-    await tx.insert(householdBoards).values({
-      boardId: personalBoardId,
-      householdId: input.householdId,
-      pinterestBoardId: personalBoardId,
-      name: "Personal recipes",
-      description: null,
-      privacy: null,
-      ownerJson: null,
-      rawJson: JSON.stringify({ id: personalBoardId, source: "personal_recipes" }),
-      syncEnabled: false,
-      lastSyncedAt: now,
-    }).onConflictDoNothing().run();
-
-    await tx.insert(householdPins).values({
-      pinId,
-      householdId: input.householdId,
-      pinterestPinId: `personal:${recipeId}`,
-      boardId: personalBoardId,
-      pinterestBoardId: personalBoardId,
-      boardSectionId: null,
-      title: input.title,
-      description: input.description,
-      link: input.sourceUrl,
-      altText: input.title,
-      dominantColor: null,
-      note: null,
-      createdAt: now,
-      parentPinId: null,
-      mediaJson: null,
-      mediaSourceJson: null,
-      creatorJson: null,
-      boardOwnerJson: null,
-      rawJson: JSON.stringify({ id: `personal:${recipeId}`, createdInApp: true }),
-      updatedAt: now,
-    }).run();
-
+    if (urlKey) await releaseRemovedRecipeUrls(tx, input.householdId, [urlKey]);
     await tx.insert(householdRecipes).values({
       recipeId,
       householdId: input.householdId,
-      pinId,
+      addedVia: input.sourceUrl ? "url" : "manual",
+      sourceUrl: input.sourceUrl,
+      sourceUrlKey: urlKey,
       title: input.title,
       description: input.description,
       imageUrl,
       titleOverridden: true,
       descriptionOverridden: true,
-      imageUrlOverridden: true,
+      imageUrlOverridden: imageUrl !== null,
       createdAt: now,
       updatedAt: now,
     }).run();
@@ -243,16 +216,16 @@ export async function publishPersonalRecipe(args: {
   recipeId: string;
   boardId: string;
 }) {
-  const { db, sqlite } = await openDatabase();
+  const handle = await openDatabase();
   try {
-    await publishRecipe(db, args);
+    await publishRecipe(handle, args);
     return { recipeId: args.recipeId };
   } finally {
-    await sqlite.close();
+    await handle.sqlite.close();
   }
 }
 
-async function publishRecipe(db: Database, args: {
+async function publishRecipe({ db, sqlite }: DatabaseHandle, args: {
   householdId: string;
   recipeId: string;
   boardId: string;
@@ -265,66 +238,88 @@ async function publishRecipe(db: Database, args: {
       eq(table.recipeId, args.recipeId),
       isNull(table.removedAt),
     ),
-    with: { pin: true, recipeInstructions: true },
+    with: { recipeInstructions: true },
   });
-  if (!recipe?.pin || !recipe.recipeInstructions || !recipe.imageUrl) {
-    throw new UserFacingError("This recipe is unavailable for publishing.");
-  }
-  if (!recipe.pin.pinterestPinId.startsWith("personal:")) {
-    throw new UserFacingError("This recipe is already published to Pinterest.");
-  }
-  if (isActivePublishClaim(recipe.pin.pinterestPinId)) {
-    throw new UserFacingError("This recipe is already being published. Refresh in a moment to see it.");
-  }
+  if (!recipe?.recipeInstructions) throw new UserFacingError("This recipe is unavailable for publishing.");
+  if (recipe.pinId) throw new UserFacingError("This recipe is already published to Pinterest.");
+  const imageUrl = recipe.imageUrl ?? recipe.recipeInstructions.imageUrl;
+  if (!imageUrl) throw new UserFacingError("Add a photo to this recipe before publishing it to Pinterest.");
 
   const link = getPublicRecipeUrl(recipe.recipeId);
-  const image = args.image ?? await loadRecipeImage(null, recipe.imageUrl);
+  const image = args.image ?? await loadRecipeImage(null, imageUrl);
   const accessToken = await getValidPinterestAccessToken(args.householdId);
+  const title = recipe.title || recipe.recipeInstructions.title || "Untitled recipe";
+  const description = recipe.description || recipe.recipeInstructions.description;
 
-  const claim = `${PUBLISHING_PREFIX}${Date.now()}:${recipe.recipeId}`;
-  const claimed = await db.update(householdPins)
-    .set({ pinterestPinId: claim })
-    .where(and(eq(householdPins.pinId, recipe.pinId), eq(householdPins.pinterestPinId, recipe.pin.pinterestPinId)))
-    .returning();
-  if (claimed.length === 0) {
-    throw new UserFacingError("This recipe is already being published. Refresh in a moment to see it.");
-  }
-
+  const claim = await claimPublishing(db, { ...args, boardKey: board.boardId, title });
   let publishedPin: PinterestPin;
   try {
     publishedPin = await createPinterestPin({
       boardId: args.boardId,
-      title: recipe.title || recipe.recipeInstructions.title || "Untitled recipe",
-      description: recipe.description || recipe.recipeInstructions.description,
+      title,
+      description,
       link,
       imageBase64: image.bytes.toString("base64"),
       contentType: image.contentType,
     }, accessToken);
     if (!publishedPin.id) throw new Error("Pinterest did not return an ID for the new Pin.");
   } catch (error) {
-    await db.update(householdPins)
-      .set({ pinterestPinId: `personal:${recipe.recipeId}` })
-      .where(and(eq(householdPins.pinId, recipe.pinId), eq(householdPins.pinterestPinId, claim)))
-      .run();
+    await db.delete(householdPins).where(claim).run();
     if (isUserFacingError(error) || isAuthenticationError(error) || isAuthorizationError(error)) throw error;
     logError("recipe.pinterest_publish_failed", error, { target: { recipeId: recipe.recipeId } });
     throw new UserFacingError("Pinterest did not confirm the new Pin. Check your board before trying again.", { cause: error });
   }
 
-  await recordPublishedPin(() => db.update(householdPins).set({
-    pinterestPinId: publishedPin.id,
-    boardId: board.boardId,
-    pinterestBoardId: args.boardId,
-    boardSectionId: publishedPin.board_section_id ?? null,
-    link: publishedPin.link ?? link,
-    dominantColor: publishedPin.dominant_color ?? recipe.pin.dominantColor,
-    createdAt: publishedPin.created_at ?? recipe.pin.createdAt,
-    mediaJson: publishedPin.media ? JSON.stringify(publishedPin.media) : null,
-    creatorJson: publishedPin.creator ? JSON.stringify(publishedPin.creator) : null,
-    boardOwnerJson: publishedPin.board_owner ? JSON.stringify(publishedPin.board_owner) : null,
-    rawJson: JSON.stringify(publishedPin),
-    updatedAt: new Date().toISOString(),
-  }).where(eq(householdPins.pinId, recipe.pinId)).run(), publishedPin.id, recipe.recipeId);
+  await recordPublishedPin(() => sqlite.transaction(async (tx) => {
+    await tx.update(householdPins).set({
+      pinterestPinId: publishedPin.id,
+      boardSectionId: publishedPin.board_section_id ?? null,
+      description,
+      link: publishedPin.link ?? link,
+      dominantColor: publishedPin.dominant_color ?? null,
+      createdAt: publishedPin.created_at ?? new Date().toISOString(),
+      mediaJson: publishedPin.media ? JSON.stringify(publishedPin.media) : null,
+      creatorJson: publishedPin.creator ? JSON.stringify(publishedPin.creator) : null,
+      boardOwnerJson: publishedPin.board_owner ? JSON.stringify(publishedPin.board_owner) : null,
+      rawJson: JSON.stringify(publishedPin),
+      updatedAt: new Date().toISOString(),
+    }).where(claim).run();
+    await tx.update(householdRecipes).set({ pinId: publishingPinId(recipe.recipeId) })
+      .where(eq(householdRecipes.recipeId, recipe.recipeId)).run();
+  }), publishedPin.id, recipe.recipeId);
+}
+
+const publishingPinId = (recipeId: string) => `app:${recipeId}`;
+
+/**
+ * Reserves the recipe's pin row, so two people can't publish it twice. Returns
+ * the condition that matches the reservation. Abandoned ones can be taken over.
+ */
+async function claimPublishing(db: Database, args: {
+  householdId: string;
+  recipeId: string;
+  boardId: string;
+  boardKey: string;
+  title: string;
+}) {
+  const now = new Date().toISOString();
+  const pinId = publishingPinId(args.recipeId);
+  const pinterestPinId = `publishing:${args.recipeId}`;
+  const claim = and(eq(householdPins.pinId, pinId), eq(householdPins.pinterestPinId, pinterestPinId));
+  const values = { boardId: args.boardKey, pinterestBoardId: args.boardId, title: args.title, updatedAt: now };
+
+  const inserted = await db.insert(householdPins)
+    .values({ ...values, pinId, pinterestPinId, householdId: args.householdId, rawJson: "{}" })
+    .onConflictDoNothing()
+    .returning();
+  if (inserted.length > 0) return claim;
+
+  const expiredBefore = new Date(Date.now() - PUBLISH_CLAIM_TTL_MS).toISOString();
+  const takenOver = await db.update(householdPins).set(values)
+    .where(and(claim, lt(householdPins.updatedAt, expiredBefore)))
+    .returning();
+  if (takenOver.length > 0) return claim;
+  throw new UserFacingError("This recipe is already being published. Refresh in a moment to see it.");
 }
 
 /** The Pin is already live here, so a brief database problem is worth retrying. */
@@ -342,12 +337,6 @@ async function recordPublishedPin(save: () => PromiseLike<unknown> | unknown, pi
       throw new UserFacingError("The Pin was created on Pinterest, but we could not link it to this recipe. Do not publish it again.", { cause: error });
     }
   }
-}
-
-function isActivePublishClaim(pinterestPinId: string) {
-  if (!pinterestPinId.startsWith(PUBLISHING_PREFIX)) return false;
-  const claimedAt = Number.parseInt(pinterestPinId.slice(PUBLISHING_PREFIX.length), 10);
-  return Date.now() - claimedAt < PUBLISH_CLAIM_TTL_MS;
 }
 
 async function requirePublishableBoard(db: Database, householdId: string, pinterestBoardId: string) {

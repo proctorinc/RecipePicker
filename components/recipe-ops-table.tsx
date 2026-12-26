@@ -31,6 +31,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { rerunRecipesAction } from "@/lib/actions/operations";
+import { ADDED_HERE_BOARD } from "@/lib/recipe-board-filter";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { ActionState } from "@/lib/actions/types";
 import type { PinStatus, RecipeOpsListItem, RecipeParseJobSummary } from "@/types/view-models";
@@ -91,7 +92,7 @@ export function RecipeOpsTable({
         return false;
       }
 
-      if (boardFilter !== "all" && item.boardId !== boardFilter) {
+      if (boardFilter !== "all" && (item.boardId ?? ADDED_HERE_BOARD) !== boardFilter) {
         return false;
       }
 
@@ -257,7 +258,7 @@ export function RecipeOpsTable({
           <RecipeOpsMobileCard
             key={item.recipeId}
             item={item}
-            boardLabel={boardOptions.find((option) => option.value === item.boardId)?.label ?? item.boardId}
+            boardLabel={boardOptions.find((option) => option.value === (item.boardId ?? ADDED_HERE_BOARD))?.label ?? (item.boardId ?? ADDED_HERE_BOARD)}
             selected={selectedRecipeIds.includes(item.recipeId)}
             onSelectedChange={(checked) => toggleRecipe(item.recipeId, checked)}
           />
@@ -314,8 +315,8 @@ export function RecipeOpsTable({
                 </div>
               </TableCell>
               <TableCell>
-                {boardOptions.find((option) => option.value === item.boardId)
-                  ?.label ?? item.boardId}
+                {boardOptions.find((option) => option.value === (item.boardId ?? ADDED_HERE_BOARD))
+                  ?.label ?? (item.boardId ?? ADDED_HERE_BOARD)}
               </TableCell>
               <TableCell>
                 <StatusBadge status={item.status} />

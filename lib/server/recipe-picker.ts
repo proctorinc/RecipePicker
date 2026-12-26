@@ -675,7 +675,7 @@ async function buildCards(
       rawJson: householdPins.rawJson,
     })
     .from(householdRecipes)
-    .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+    .leftJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
     .leftJoin(
       householdRecipeInstructions,
       eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId),

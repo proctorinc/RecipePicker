@@ -26,7 +26,7 @@ type ExtractArgs = {
   rerun?: boolean;
 };
 
-type RecipeExtractionRow = Awaited<ReturnType<typeof loadRecipeExtractionRows>>[number];
+export type RecipeExtractionRow = Awaited<ReturnType<typeof loadRecipeExtractionRows>>[number];
 
 export type ExtractSingleRecipeResult = {
   outcome: "extracted" | "review_needed" | "failed" | "skipped";
@@ -37,6 +37,8 @@ export type ExtractSingleRecipeResult = {
   extractionId: string | null;
   failureReason?: string | null;
 };
+
+type RecipeOrigin = { recipeId: string; pinId: string | null };
 
 const RECIPE_EXTRACTION_TIMEOUT_MS = 75_000;
 
@@ -49,16 +51,13 @@ export async function extractRecipes(args: ExtractArgs) {
     const rows = await loadRecipeExtractionRows(db, args.householdId);
 
     const filteredRows = rows.filter((row) => {
-      if (!row.pin.link) {
-        return true;
-      }
       if (args.recipeId && row.recipeId !== args.recipeId) {
         return false;
       }
       if (scopedRecipeIds && !scopedRecipeIds.has(row.recipeId)) {
         return false;
       }
-      if (args.boardId && row.pin.pinterestBoardId !== args.boardId) {
+      if (args.boardId && row.pin?.pinterestBoardId !== args.boardId) {
         return false;
       }
       return true;
@@ -255,18 +254,20 @@ async function extractRecipeRow(
   try {
     stage = "fetch";
     logInfo("recipe_parse.recipe.action_started", { target, action: "fetch_and_extract" });
-    const extractionResult = await extractRecipeWithFallbacks(row.pin.link, {
+    const pageUrl = row.sourceUrl ?? row.pin?.link ?? null;
+    const extractionResult = await extractRecipeWithFallbacks(pageUrl, {
       householdId,
       signal,
       database: db,
-      pinterestPin: {
+      includePreview: row.pin !== null,
+      pinterestPin: row.pin ? {
         title: row.pin.title,
         description: row.pin.description,
         altText: row.pin.altText,
         note: row.pin.note,
         mediaJson: row.pin.mediaJson,
         rawJson: row.pin.rawJson,
-      },
+      } : undefined,
     });
     throwIfAborted(signal);
     for (const attempt of extractionResult.attempts) {
@@ -274,69 +275,7 @@ async function extractRecipeRow(
     }
 
     stage = "persist";
-    logInfo("recipe_parse.recipe.action_started", { target, action: "persist_sources" });
-    const originalSourceUrl = row.pin.link ?? `pinterest://pin/${row.pin.pinterestPinId}`;
-    const sourceIdsByKey = await persistSourcesForAttempts(
-      db,
-      householdId,
-      row.pinId,
-      originalSourceUrl,
-      extractionResult.attempts,
-    );
-    const selectedSourceId =
-      getAttemptSourceId(sourceIdsByKey, extractionResult.fetchStrategy, extractionResult.sourceUrl ?? originalSourceUrl) ?? null;
-    logInfo("recipe_parse.recipe.action_started", { target, action: "persist_extraction" });
-    const extractionId = await persistExtractionRow(db, householdId, row.pinId, extractionResult, selectedSourceId);
-    throwIfAborted(signal);
-
-    if (extractionId) {
-      logInfo("recipe_parse.recipe.action_started", { target, action: "persist_attempts" });
-      await persistAttemptRows(
-        db,
-        householdId,
-        row.pinId,
-        extractionId,
-        extractionResult,
-        sourceIdsByKey,
-      );
-      throwIfAborted(signal);
-    }
-
-    // A review flag describes confidence; it must not prevent us from saving
-    // the best recipe content and normalizing its ingredients. A later re-run
-    // replaces this content (and reparses the ingredients) after it is fixed.
-    if (extractionResult.recipe && selectedSourceId) {
-      logInfo("recipe_parse.recipe.action_started", { target, action: "persist_recipe_instructions" });
-      const reviewCount = await persistRecipeInstructions(
-        db,
-        householdId,
-        row.recipeId,
-        selectedSourceId,
-        extractionResult,
-      );
-      throwIfAborted(signal);
-      await applyParsedTitleFallback(db, row, extractionResult.recipe.title);
-      await touchRecipeUpdatedAt(db, row.recipeId);
-      if (reviewCount === 0 && !extractionResult.lowConfidence) {
-        await clearRecipeFlag(db, row.recipeId);
-      }
-      return completeRecipeResult(target, startedAt, {
-        outcome: reviewCount > 0 || extractionResult.lowConfidence ? "review_needed" : "extracted",
-        extracted: 1,
-        reviewNeeded: reviewCount > 0 || extractionResult.lowConfidence ? 1 : 0,
-        failed: 0,
-        skipped: 0,
-        extractionId,
-      }, extractionResult);
-    }
-
-    await touchRecipeUpdatedAt(db, row.recipeId);
-    return completeRecipeResult(target, startedAt,
-      extractionResult.lowConfidence || extractionResult.status === "multiple_recipes_needs_review"
-        ? { outcome: "review_needed", extracted: 0, reviewNeeded: 1, failed: 0, skipped: 0, extractionId }
-        : { outcome: "failed", extracted: 0, reviewNeeded: 0, failed: 1, skipped: 0, extractionId },
-      extractionResult,
-    );
+    return await persistExtractionResult(db, householdId, row, pageUrl, extractionResult, startedAt, signal);
   } catch (error) {
     logError("recipe_parse.recipe.failed", error, {
       target,
@@ -347,6 +286,82 @@ async function extractRecipeRow(
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`${stage}: ${message}`, { cause: error });
   }
+}
+
+/** Saves the extraction history and, when there is one, the recipe itself. */
+export async function persistExtractionResult(
+  db: DatabaseClient,
+  householdId: string,
+  row: RecipeExtractionRow,
+  pageUrl: string | null,
+  extractionResult: ExtractionResult,
+  startedAt: number,
+  signal?: AbortSignal,
+): Promise<ExtractSingleRecipeResult> {
+  const target = { householdId, recipeId: row.recipeId, pinId: row.pinId };
+  logInfo("recipe_parse.recipe.action_started", { target, action: "persist_sources" });
+  const originalSourceUrl = pageUrl ?? (row.pin ? `pinterest://pin/${row.pin.pinterestPinId}` : `recipe://${row.recipeId}`);
+  const sourceIdsByKey = await persistSourcesForAttempts(
+    db,
+    householdId,
+    row,
+    originalSourceUrl,
+    extractionResult.attempts,
+  );
+  const selectedSourceId =
+    getAttemptSourceId(sourceIdsByKey, extractionResult.fetchStrategy, extractionResult.sourceUrl ?? originalSourceUrl) ?? null;
+  logInfo("recipe_parse.recipe.action_started", { target, action: "persist_extraction" });
+  const extractionId = await persistExtractionRow(db, householdId, row, extractionResult, selectedSourceId);
+  throwIfAborted(signal);
+
+  if (extractionId) {
+    logInfo("recipe_parse.recipe.action_started", { target, action: "persist_attempts" });
+    await persistAttemptRows(
+      db,
+      householdId,
+      row,
+      extractionId,
+      extractionResult,
+      sourceIdsByKey,
+    );
+    throwIfAborted(signal);
+  }
+
+  // A review flag describes confidence; it must not prevent us from saving
+  // the best recipe content and normalizing its ingredients. A later re-run
+  // replaces this content (and reparses the ingredients) after it is fixed.
+  if (extractionResult.recipe && selectedSourceId) {
+    logInfo("recipe_parse.recipe.action_started", { target, action: "persist_recipe_instructions" });
+    const reviewCount = await persistRecipeInstructions(
+      db,
+      householdId,
+      row.recipeId,
+      selectedSourceId,
+      extractionResult,
+    );
+    throwIfAborted(signal);
+    await applyParsedTitleFallback(db, row, extractionResult.recipe.title);
+    await touchRecipeUpdatedAt(db, row.recipeId);
+    if (reviewCount === 0 && !extractionResult.lowConfidence) {
+      await clearRecipeFlag(db, row.recipeId);
+    }
+    return completeRecipeResult(target, startedAt, {
+      outcome: reviewCount > 0 || extractionResult.lowConfidence ? "review_needed" : "extracted",
+      extracted: 1,
+      reviewNeeded: reviewCount > 0 || extractionResult.lowConfidence ? 1 : 0,
+      failed: 0,
+      skipped: 0,
+      extractionId,
+    }, extractionResult);
+  }
+
+  await touchRecipeUpdatedAt(db, row.recipeId);
+  return completeRecipeResult(target, startedAt,
+    extractionResult.lowConfidence || extractionResult.status === "multiple_recipes_needs_review"
+      ? { outcome: "review_needed", extracted: 0, reviewNeeded: 1, failed: 0, skipped: 0, extractionId }
+      : { outcome: "failed", extracted: 0, reviewNeeded: 0, failed: 1, skipped: 0, extractionId },
+    extractionResult,
+  );
 }
 
 /**
@@ -362,9 +377,9 @@ async function applyParsedTitleFallback(
   const normalizedParsedTitle = parsedTitle?.trim();
   if (
     !normalizedParsedTitle ||
-    hasText(row.pin.title) ||
     row.titleOverridden ||
-    hasText(row.title)
+    // Recipes added by link carry a stand-in title until their page is read.
+    (!(row.addedVia === "url" && row.sourceUrl) && (hasText(row.pin?.title) || hasText(row.title)))
   ) {
     return;
   }
@@ -379,7 +394,7 @@ function hasText(value: string | null | undefined) {
   return Boolean(value?.trim());
 }
 
-function logRecipeAttempt(target: Record<string, string>, attempt: ExtractionAttempt) {
+function logRecipeAttempt(target: Record<string, string | null>, attempt: ExtractionAttempt) {
   const data = {
     target,
     action: "extract_attempt",
@@ -406,7 +421,7 @@ function logRecipeAttempt(target: Record<string, string>, attempt: ExtractionAtt
 }
 
 function completeRecipeResult(
-  target: Record<string, string>,
+  target: Record<string, string | null>,
   startedAt: number,
   result: ExtractSingleRecipeResult,
   extractionResult?: ExtractionResult,
@@ -441,7 +456,7 @@ function throwIfAborted(signal?: AbortSignal) {
 async function persistExtractionRow(
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   householdId: string,
-  pinId: string,
+  origin: RecipeOrigin,
   extractionResult: ExtractionResult,
   selectedSourceId: string | null,
 ) {
@@ -450,7 +465,8 @@ async function persistExtractionRow(
       .insert(householdRecipeExtractions)
       .values({
         householdId,
-        pinId,
+        recipeId: origin.recipeId,
+        pinId: origin.pinId,
         sourceId: selectedSourceId,
         status: extractionResult.status,
         method: extractionResult.method,
@@ -699,7 +715,7 @@ async function persistRecipeInstructions(
 async function persistSourcesForAttempts(
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   householdId: string,
-  pinId: string,
+  origin: RecipeOrigin,
   originalUrl: string,
   attempts: ExtractionAttempt[],
 ) {
@@ -724,7 +740,8 @@ async function persistSourcesForAttempts(
         .insert(householdRecipeSources)
         .values({
           householdId,
-          pinId,
+          recipeId: origin.recipeId,
+          pinId: origin.pinId,
           originalUrl,
           finalUrl: sourceUrl,
           fetchStatus,
@@ -754,7 +771,7 @@ function getAttemptSourceId(sourceIdsByKey: Map<string, string>, fetchStrategy: 
 async function persistAttemptRows(
   db: Awaited<ReturnType<typeof openDatabase>>["db"],
   householdId: string,
-  pinId: string,
+  origin: RecipeOrigin,
   extractionId: string,
   extractionResult: ExtractionResult,
   sourceIdsByKey: Map<string, string>,
@@ -770,7 +787,8 @@ async function persistAttemptRows(
       extractionResult.attempts.map((attempt) => ({
         extractionId,
         householdId,
-        pinId,
+        recipeId: origin.recipeId,
+        pinId: origin.pinId,
         sourceId: getAttemptSourceId(sourceIdsByKey, attempt.fetchStrategy, attempt.sourceUrl) ?? null,
         status: attempt.status,
         method: attempt.method,

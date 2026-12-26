@@ -115,7 +115,7 @@ export async function AppShell({
                 className="flex items-center gap-2"
               >
                 <Icon icon={Plus} size="sm" />
-                Create recipe
+                Add recipes
               </AppTransitionLink>
             </Button>
             {links.map((link) => (

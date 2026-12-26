@@ -1,6 +1,6 @@
 # Food Picker
 
-Food Picker is a Next.js app for browsing Pinterest-sourced recipes, syncing selected boards, and extracting structured recipe data from linked pages.
+Food Picker is a Next.js app for saving recipes and choosing what to cook. Paste links to recipe pages and the app reads the ingredients and steps for you. You can also type recipes in by hand, or connect Pinterest to bring in recipes from your boards.
 
 ## What changed
 
@@ -8,7 +8,8 @@ The app now uses:
 
 - Clerk for authentication
 - shared household workspaces for recipe data
-- household-scoped Pinterest OAuth connections
+- recipe imports from pasted links
+- optional, household-scoped Pinterest OAuth connections
 - encrypted Pinterest token storage in SQLite
 - owner/member roles plus shareable invite links
 
@@ -32,18 +33,21 @@ Shared app settings include:
 - `INNGEST_DEV` for local Inngest development
 - `CLERK_PUBLISHABLE_KEY`
 - `CLERK_SECRET_KEY`
+- `PINTEREST_TOKEN_ENCRYPTION_KEY` (despite its name, also encrypts saved AI keys)
+- `LOG_LEVEL`
+- `LOG_INCLUDE_DEBUG_SQLITE_TARGETS`
+
+Only needed for the Pinterest integration:
+
 - `PINTEREST_APP_ID`
 - `PINTEREST_APP_SECRET`
 - `PINTEREST_REDIRECT_URI`
-- `PINTEREST_TOKEN_ENCRYPTION_KEY`
-- `LOG_LEVEL`
-- `LOG_INCLUDE_DEBUG_SQLITE_TARGETS`
 
 The default Pinterest callback route is `http://localhost:3000/api/pinterest/callback`.
 
 `APP_URL` should be the full origin for the deployed app, for example `http://localhost:3000` in development or `https://your-app.example.com` in production.
 
-Bulk recipe parsing runs through Inngest. The app only creates the database job; an Inngest worker must receive the event before any recipe can be parsed. For local development, set `INNGEST_DEV=1`, run the Next.js app, and in a second terminal run `npm run dev:inngest`. If the Dev Server is not running, a job will remain queued at 0.
+Recipe imports and bulk parsing run through Inngest. The app only creates the database job; an Inngest worker must receive the event before any recipe can be parsed. For local development, set `INNGEST_DEV=1`, run the Next.js app, and in a second terminal run `npm run dev:inngest`. If the Dev Server is not running, a job will remain queued at 0.
 
 In production on Vercel, install the official Inngest integration and confirm that `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` are available to the deployment. The integration must also sync `/api/inngest` successfully; sending an event alone does not register the worker function.
 
@@ -64,8 +68,8 @@ Then:
 
 1. Sign in with Clerk.
 2. The app will create a household automatically for the first signed-in user.
-3. Open Settings and connect Pinterest.
-4. Choose which boards should sync into the household.
+3. Choose **Add recipes** and paste one or more recipe links. Start the Inngest Dev Server first (see above), or imports will stay queued.
+4. Optional: open Settings → Integrations, connect Pinterest, and choose which boards to sync.
 
 ## Database
 

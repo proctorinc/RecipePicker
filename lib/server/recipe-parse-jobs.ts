@@ -20,6 +20,7 @@ import {
 } from "@/lib/server/logger";
 
 const ACTIVE_JOB_STATUSES = ["queued", "running", "cancelling"] as const;
+const QUEUEABLE_JOB_MODES = new Set(["pinterest_sync", "url_import"]);
 const TERMINAL_JOB_STATUSES = ["completed", "cancelled"] as const;
 const RECIPE_PARSE_CHUNK_SIZE = 4;
 const RECIPE_PARSE_CONCURRENCY = 2;
@@ -142,10 +143,10 @@ export async function createRecipeParseJob(input: {
         },
       });
 
-      // Pinterest syncs must not drop newly discovered recipes merely because a
-      // prior parse job is still active. Inngest serializes household workers,
+      // Pinterest syncs and link imports must not drop new recipes merely because
+      // a prior parse job is still active. Inngest serializes household workers,
       // so this job will wait its turn without competing for extraction work.
-      if (existingActiveJob && input.mode !== "pinterest_sync") {
+      if (existingActiveJob && !QUEUEABLE_JOB_MODES.has(input.mode ?? "")) {
         logRecipeParseJobEvent("warn", "recipe_parse_job.create_conflict", {
           householdId: input.householdId,
           jobId: existingActiveJob.jobId,

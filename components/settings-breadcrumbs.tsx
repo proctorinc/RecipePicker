@@ -28,7 +28,7 @@ function getBreadcrumbs(pathname: string): BreadcrumbItem[] {
   if (segments[1] === "pinterest" && segments[2] === "syncs") {
     return [
       { href: "/settings", label: "Settings" },
-      { href: "/settings/pinterest", label: "Pinterest" },
+      { href: "/settings/pinterest", label: "Integrations" },
       { href: "/settings/pinterest/syncs", label: "Sync history" },
       ...(segments.length > 3 ? [{ label: "Sync details" }] : []),
     ];
