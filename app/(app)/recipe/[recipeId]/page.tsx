@@ -22,6 +22,7 @@ import {
   getRecipeTags,
 } from "@/lib/server/queries";
 import { getCurrentUserAccess } from "@/lib/server/access";
+import { requireHouseholdContext } from "@/lib/server/auth";
 import { getPublicRecipeUrl } from "@/lib/public-recipe-url";
 import { SAVE_FOR_LATER_TAG_NORMALIZED_NAME } from "@/lib/recipe-tags";
 
@@ -33,16 +34,20 @@ export default async function RecipePage({
   params: Promise<{ recipeId: string }>;
 }) {
   const { recipeId } = await params;
-  const [recipe, access, publishOptions, availableTags] = await Promise.all([
+  const [recipe, access, household, availableTags] = await Promise.all([
     getRecipeDetail(recipeId),
     getCurrentUserAccess(),
-    getCustomRecipeBoardOptions(),
+    requireHouseholdContext(),
     getRecipeTags(),
   ]);
 
   if (!recipe) {
     notFound();
   }
+
+  const publishOptions = recipe.pin.pinterestPinId.startsWith("personal:")
+    ? await getCustomRecipeBoardOptions()
+    : null;
 
   return (
     <PageShell className="max-w-none">
@@ -59,6 +64,7 @@ export default async function RecipePage({
             recipe={recipe}
             emptyIngredients={<EmptyRecipeState status={recipe.status} />}
             showEmptySteps={false}
+            canReviewIngredients={household.role === "owner" || access.isActualAdmin}
           />
         }
         topContent={
@@ -72,7 +78,6 @@ export default async function RecipePage({
             <Button asChild variant="secondary">
               <AppTransitionLink
                 href={`/history?recipeId=${encodeURIComponent(recipe.recipeId)}&from=recipe`}
-                prefetch
               >
                 <CalendarPlus className="size-4" />
                 Add
@@ -90,7 +95,7 @@ export default async function RecipePage({
               reviews={recipe.reviews}
             />
 
-            {recipe.pin.pinterestPinId.startsWith("personal:") ? (
+            {publishOptions ? (
               <PublishPersonalRecipe
                 recipeId={recipe.recipeId}
                 boards={publishOptions.boards}
@@ -172,7 +177,6 @@ export default async function RecipePage({
               <Button asChild variant="ghost">
                 <AppTransitionLink
                   href={`/settings/recipes/${recipe.recipeId}`}
-                  prefetch
                 >
                   Detailed settings
                 </AppTransitionLink>

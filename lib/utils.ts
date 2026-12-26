@@ -31,22 +31,24 @@ export function formatRelativeTimeShort(
     return "Unknown";
   }
 
-  if (diffMs < 60 * 1000) {
+  const distanceMs = Math.abs(diffMs);
+  if (distanceMs < 60 * 1000) {
     return "just now";
   }
 
-  const minutes = Math.floor(diffMs / (60 * 1000));
+  const label = (amount: string) => (diffMs < 0 ? `in ${amount}` : `${amount} ago`);
+  const minutes = Math.floor(distanceMs / (60 * 1000));
   if (minutes < 60) {
-    return `${minutes}m ago`;
+    return label(`${minutes}m`);
   }
 
-  const hours = Math.floor(diffMs / (60 * 60 * 1000));
+  const hours = Math.floor(distanceMs / (60 * 60 * 1000));
   if (hours < 24) {
-    return `${hours}h ago`;
+    return label(`${hours}h`);
   }
 
-  const days = Math.floor(diffMs / (24 * 60 * 60 * 1000));
-  return `${days}d ago`;
+  const days = Math.floor(distanceMs / (24 * 60 * 60 * 1000));
+  return label(`${days}d`);
 }
 
 export function formatDay(value: string | null | undefined) {

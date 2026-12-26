@@ -5,6 +5,7 @@ import { useActionState, useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { toast } from "sonner";
 
+import { useActionResult } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -34,14 +35,14 @@ export function BoardSyncPicker({ boards }: { boards: BoardSyncSummary[] }) {
     setSelectedBoardId(availableBoards[0]?.boardId ?? "");
   }, [boards]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
       setOpen(false);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [state]);
+  });
 
   const selectedBoard = availableBoards.find((board) => board.boardId === selectedBoardId) ?? null;
 

@@ -138,7 +138,6 @@ function makeCard(recipeId: string, pinId: string): FeedPinCard {
     siteName: null,
     status: "recipe_ready",
     hasRecipe: true,
-    searchText: recipeId,
     searchMatches: [],
     averageRating: null,
     reviewCount: 0,

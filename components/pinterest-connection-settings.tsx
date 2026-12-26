@@ -38,6 +38,7 @@ export function PinterestConnectionSettings() {
           <ActionForm
             action={disconnectPinterestAction}
             buttonVariant="destructive"
+            confirmMessage="Disconnect Pinterest? Boards stop syncing until you reconnect. Your recipes stay in your library."
             buttonClassName="mt-4"
           >
             Disconnect Pinterest

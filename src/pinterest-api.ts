@@ -54,6 +54,71 @@ export type PinterestPage<T> = {
   message?: string;
 };
 
+const PINTEREST_REQUEST_TIMEOUT_MS = 15_000;
+const PINTEREST_UPLOAD_TIMEOUT_MS = 45_000;
+const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000;
+
+/** `status` is null when Pinterest could not be reached at all. */
+export class PinterestApiError extends Error {
+  readonly status: number | null;
+  readonly retryAfterMs: number | null;
+
+  constructor(message: string, options: { status: number | null; retryAfterMs?: number | null; cause?: unknown }) {
+    super(message, { cause: options.cause });
+    this.name = "PinterestApiError";
+    this.status = options.status;
+    this.retryAfterMs = options.retryAfterMs ?? null;
+  }
+}
+
+export function parseRetryAfterMs(value: string | null, now = Date.now()) {
+  if (!value?.trim()) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000);
+  const date = new Date(value).getTime();
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
+}
+
+export async function pinterestFetch(
+  url: string | URL,
+  init: RequestInit,
+  options: { action: string; timeoutMs?: number },
+): Promise<Response> {
+  let response: Response;
+  let errorBody = "";
+  try {
+    response = await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(options.timeoutMs ?? PINTEREST_REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) errorBody = await response.text();
+  } catch (error) {
+    throw new PinterestApiError(`${options.action} failed: Pinterest did not respond.`, { status: null, cause: error });
+  }
+
+  if (!response.ok) {
+    throw new PinterestApiError(
+      `${options.action} failed (${response.status} ${response.statusText}): ${errorBody.slice(0, 500)}`,
+      {
+        status: response.status,
+        retryAfterMs: response.status === 429
+          ? parseRetryAfterMs(response.headers.get("retry-after")) ?? DEFAULT_RATE_LIMIT_DELAY_MS
+          : null,
+      },
+    );
+  }
+
+  return response;
+}
+
+async function readJson<T>(response: Response, action: string): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    throw new PinterestApiError(`${action} failed: Pinterest sent an unreadable response.`, { status: null, cause: error });
+  }
+}
+
 export function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
@@ -75,19 +140,24 @@ export async function fetchPinterestPage<T>(pathname: string, accessToken: strin
     url.searchParams.set("bookmark", bookmark);
   }
 
-  const response = await fetch(url, {
+  const action = "Pinterest API request";
+  const response = await pinterestFetch(url, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",
     },
-  });
+  }, { action });
+  const page = await readJson<PinterestPage<T>>(response, action);
 
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Pinterest API request failed (${response.status} ${response.statusText}): ${body}`);
+  // An incomplete page must never look like an empty board.
+  if (!Array.isArray(page?.items)) {
+    throw new PinterestApiError(`${action} failed: Pinterest sent a page without items.`, { status: null });
+  }
+  if (page.bookmark && page.bookmark === bookmark) {
+    throw new PinterestApiError(`${action} failed: Pinterest repeated the same page.`, { status: null });
   }
 
-  return (await response.json()) as PinterestPage<T>;
+  return page;
 }
 
 export async function fetchAllBoards(accessToken: string): Promise<PinterestBoard[]> {
@@ -95,7 +165,7 @@ export async function fetchAllBoards(accessToken: string): Promise<PinterestBoar
   let bookmark: string | null | undefined = undefined;
 
   do {
-      const page: PinterestPage<PinterestBoard> = await fetchPinterestPage<PinterestBoard>(
+    const page: PinterestPage<PinterestBoard> = await fetchPinterestPage<PinterestBoard>(
       "/boards",
       accessToken,
       bookmark ?? undefined,
@@ -137,7 +207,8 @@ export async function createPinterestPin(
   input: CreatePinterestPinInput,
   accessToken: string,
 ): Promise<PinterestPin> {
-  const response = await fetch(`${getApiBaseUrl().replace(/\/$/, "")}/pins`, {
+  const action = "Pinterest publishing";
+  const response = await pinterestFetch(`${getApiBaseUrl().replace(/\/$/, "")}/pins`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -155,12 +226,7 @@ export async function createPinterestPin(
         data: input.imageBase64,
       },
     }),
-  });
+  }, { action, timeoutMs: PINTEREST_UPLOAD_TIMEOUT_MS });
 
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Pinterest could not publish this recipe (${response.status}): ${body}`);
-  }
-
-  return (await response.json()) as PinterestPin;
+  return readJson<PinterestPin>(response, action);
 }

@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import {
   isAuthenticationError,
   isAuthorizationError,
+  isUserFacingError,
 } from "@/lib/server/errors";
 import {
   createChildRequestContext,
@@ -280,6 +281,15 @@ export function toErrorResponse(error: unknown, fallbackMessage: string) {
     });
   }
 
+  if (isUserFacingError(error)) {
+    return new Response(JSON.stringify({ message: error.message }), {
+      status: 400,
+      headers: {
+        "content-type": "application/json",
+      },
+    });
+  }
+
   return new Response(JSON.stringify({ message: fallbackMessage }), {
     status: 500,
     headers: {
@@ -289,7 +299,7 @@ export function toErrorResponse(error: unknown, fallbackMessage: string) {
 }
 
 export function classifyRouteErrorLevel(error: unknown): Extract<LogLevel, "warn" | "error"> {
-  if (error instanceof ZodError || isAuthenticationError(error) || isAuthorizationError(error)) {
+  if (error instanceof ZodError || isAuthenticationError(error) || isAuthorizationError(error) || isUserFacingError(error)) {
     return "warn";
   }
 

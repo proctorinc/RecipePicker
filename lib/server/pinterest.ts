@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, lt } from "drizzle-orm";
 
 import { requireOwnerOrAdminIntegrationAccess } from "@/lib/server/access";
 import { openDatabase } from "@/lib/server/database";
@@ -10,7 +10,7 @@ import {
   pinterestAccounts,
   type pinterestAccounts as pinterestAccountsTable,
 } from "@/lib/server/db";
-import { AuthorizationError } from "@/lib/server/errors";
+import { AuthorizationError, UserFacingError } from "@/lib/server/errors";
 import { logError } from "@/lib/server/logger";
 import { decryptSecret, encryptSecret } from "@/lib/server/security";
 import {
@@ -19,6 +19,8 @@ import {
   fetchPinterestPinsPage,
   createPinterestPin,
   getApiBaseUrl,
+  pinterestFetch,
+  PinterestApiError,
   requireEnv,
   type PinterestBoard,
   type PinterestPin,
@@ -35,8 +37,17 @@ type TokenResponse = {
 
 const PINTEREST_OAUTH_FAILURE_MESSAGE =
   "Pinterest could not complete the connection. Please try again.";
-const PINTEREST_REFRESH_FAILURE_MESSAGE =
-  "Pinterest could not refresh the connection. Please reconnect Pinterest.";
+const PINTEREST_RECONNECT_MESSAGE = "Pinterest needs to be reconnected.";
+const PINTEREST_NOT_CONNECTED_MESSAGE = "Pinterest is not connected for this kitchen.";
+const REMOTE_BOARDS_CACHE_MS = 10 * 60 * 1000;
+const REMOTE_BOARDS_FAILURE_CACHE_MS = 30 * 1000;
+
+/** Pinterest rejected the stored credentials; only the owner can fix it. */
+export class PinterestReauthorizationError extends UserFacingError {
+  constructor() {
+    super(PINTEREST_RECONNECT_MESSAGE);
+  }
+}
 
 type ConnectionRow = typeof pinterestAccountsTable.$inferSelect;
 
@@ -54,6 +65,7 @@ export type PinterestConnectionSummary = {
   scope: string[];
   autoSyncEnabled: boolean;
   lastSyncAttemptAt: string | null;
+  lastNewPinSyncAttemptAt: string | null;
   lastSyncAt: string | null;
   lastSyncStatus: string | null;
   lastSyncError: string | null;
@@ -65,6 +77,10 @@ export type PinterestConnectionSummary = {
 };
 
 export { fetchAllBoards, fetchAllPins, fetchPinterestPinsPage, createPinterestPin, getApiBaseUrl, requireEnv, type PinterestBoard, type PinterestPin };
+
+export function parsePinterestScopes(scope: string | null | undefined): Set<string> {
+  return new Set((scope ?? "").split(/[\s,]+/).filter(Boolean));
+}
 
 export function getPinterestOauthScopes() {
   return process.env.PINTEREST_OAUTH_SCOPES?.trim() || "boards:read,boards:write,pins:read,pins:write";
@@ -94,6 +110,7 @@ export async function createPinterestOauthState(args: {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
 
+    await db.delete(oauthStates).where(lt(oauthStates.expiresAt, now.toISOString())).run();
     await db.insert(oauthStates)
       .values({
         state,
@@ -149,28 +166,20 @@ export async function exchangePinterestCode(code: string) {
   params.set("code", code);
   params.set("redirect_uri", redirectUri);
 
-  const response = await fetch(`${getApiBaseUrl().replace(/\/$/, "")}/oauth/token`, {
-    method: "POST",
-    headers: {
-      Authorization: buildBasicAuthHeader(clientId, clientSecret),
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: params.toString(),
-  });
-
-  const raw = await response.text();
-
-  if (!response.ok) {
-    logError(
-      "pinterest.oauth.exchange_failed",
-      new Error(
-        `Pinterest token exchange failed (${response.status} ${response.statusText}): ${raw}`,
-      ),
-    );
-    throw new Error(PINTEREST_OAUTH_FAILURE_MESSAGE);
+  try {
+    const response = await pinterestFetch(`${getApiBaseUrl().replace(/\/$/, "")}/oauth/token`, {
+      method: "POST",
+      headers: {
+        Authorization: buildBasicAuthHeader(clientId, clientSecret),
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: params.toString(),
+    }, { action: "Pinterest token exchange" });
+    return (await response.json()) as TokenResponse;
+  } catch (error) {
+    logError("pinterest.oauth.exchange_failed", error);
+    throw new UserFacingError(PINTEREST_OAUTH_FAILURE_MESSAGE);
   }
-
-  return JSON.parse(raw) as TokenResponse;
 }
 
 export async function upsertPinterestConnection(args: {
@@ -178,6 +187,7 @@ export async function upsertPinterestConnection(args: {
   connectedByClerkUserId: string;
   token: TokenResponse;
 }) {
+  remoteBoardsCache.delete(args.householdId);
   const { db, sqlite } = await openDatabase();
 
   try {
@@ -226,6 +236,9 @@ export async function upsertPinterestConnection(args: {
           accessTokenExpiresAt: values.accessTokenExpiresAt,
           refreshTokenExpiresAt: values.refreshTokenExpiresAt,
           connectionStatus: "active",
+          lastSyncStatus: null,
+          lastSyncError: null,
+          syncInProgressAt: null,
           updatedAt: values.updatedAt,
         },
       })
@@ -240,6 +253,7 @@ export async function upsertPinterestConnection(args: {
 }
 
 export async function disconnectPinterestConnection(householdId: string) {
+  remoteBoardsCache.delete(householdId);
   const { db, sqlite } = await openDatabase();
 
   try {
@@ -274,6 +288,7 @@ export async function getPinterestConnectionSummary(householdId: string): Promis
         scope: [],
         autoSyncEnabled: false,
         lastSyncAttemptAt: null,
+        lastNewPinSyncAttemptAt: null,
         lastSyncAt: null,
         lastSyncStatus: null,
         lastSyncError: null,
@@ -288,9 +303,10 @@ export async function getPinterestConnectionSummary(householdId: string): Promis
     return {
       status: deriveConnectionStatus(connection),
       accountLabel: connection.accountLabel,
-      scope: connection.scope?.split(",").map((scope) => scope.trim()).filter(Boolean) ?? [],
+      scope: [...parsePinterestScopes(connection.scope)],
       autoSyncEnabled: connection.autoSyncEnabled,
       lastSyncAttemptAt: connection.lastSyncAttemptAt,
+      lastNewPinSyncAttemptAt: connection.lastNewPinSyncAttemptAt,
       lastSyncAt: connection.lastSyncAt,
       lastSyncStatus: connection.lastSyncStatus,
       lastSyncError: connection.lastSyncError,
@@ -305,10 +321,22 @@ export async function getPinterestConnectionSummary(householdId: string): Promis
   }
 }
 
-export async function listRemotePinterestBoards(householdId: string) {
-  const accessToken = await getValidPinterestAccessToken(householdId);
-  const boards = await fetchAllBoards(accessToken);
-  await ensureBoardSubscriptions(householdId, boards);
+const remoteBoardsCache = new Map<string, { expiresAt: number; boards: Promise<PinterestBoard[]> }>();
+
+/** Cached per server instance so settings pages do not call Pinterest on every render. */
+export function listRemotePinterestBoards(householdId: string): Promise<PinterestBoard[]> {
+  const cached = remoteBoardsCache.get(householdId);
+  if (cached && cached.expiresAt > Date.now()) return cached.boards;
+
+  const boards = withPinterestAccessToken(householdId, fetchAllBoards).then(async (result) => {
+    await ensureBoardSubscriptions(householdId, result);
+    return result;
+  });
+  const entry = { expiresAt: Date.now() + REMOTE_BOARDS_CACHE_MS, boards };
+  remoteBoardsCache.set(householdId, entry);
+  boards.catch(() => {
+    entry.expiresAt = Date.now() + REMOTE_BOARDS_FAILURE_CACHE_MS;
+  });
   return boards;
 }
 
@@ -316,44 +344,25 @@ export async function ensureBoardSubscriptions(householdId: string, boards: Pint
   const { db, sqlite } = await openDatabase();
 
   try {
+    const existing = await db.query.boardSyncSubscriptions.findMany({
+      where: (table, { eq }) => eq(table.householdId, householdId),
+      columns: { pinterestBoardId: true },
+    });
+    const knownIds = new Set(existing.map((row) => row.pinterestBoardId));
+    const missing = boards.filter((board) => !knownIds.has(board.id));
+    if (missing.length === 0) return;
+
     const now = new Date().toISOString();
-
-    for (const board of boards) {
-      await db.insert(boardSyncSubscriptions)
-        .values({
-          householdId,
-          pinterestBoardId: board.id,
-          boardName: board.name ?? null,
-          syncEnabled: false,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing()
-        .run();
-    }
-  } finally {
-    await sqlite.close();
-  }
-}
-
-export async function updatePinterestConnectionSyncStatus(args: {
-  householdId: string;
-  status: "success" | "error";
-  errorMessage?: string | null;
-}) {
-  const { db, sqlite } = await openDatabase();
-
-  try {
-    await db.update(pinterestAccounts)
-      .set({
-        lastSyncAt: new Date().toISOString(),
-        lastSyncStatus: args.status,
-        lastSyncError: args.errorMessage ?? null,
-        syncInProgressAt: null,
-        connectionStatus: args.status === "success" ? "active" : "reauthorization_required",
-        updatedAt: new Date().toISOString(),
-      })
-      .where(and(eq(pinterestAccounts.householdId, args.householdId), eq(pinterestAccounts.provider, "pinterest")))
+    await db.insert(boardSyncSubscriptions)
+      .values(missing.map((board) => ({
+        householdId,
+        pinterestBoardId: board.id,
+        boardName: board.name ?? null,
+        syncEnabled: false,
+        createdAt: now,
+        updatedAt: now,
+      })))
+      .onConflictDoNothing()
       .run();
   } finally {
     await sqlite.close();
@@ -376,76 +385,105 @@ export async function setPinterestConnectionAutoSyncEnabled(args: {
       .where(and(eq(pinterestAccounts.householdId, args.householdId), eq(pinterestAccounts.provider, "pinterest")))
       .run();
 
-    const affectedRows = "changes" in result
-      ? result.changes
-      : Array.isArray(result.rowsAffected)
-        ? result.rowsAffected.reduce((sum, count) => sum + count, 0)
-        : result.rowsAffected;
-
-    if ((affectedRows ?? 0) === 0) {
-      throw new Error("Pinterest is not connected for this kitchen.");
+    if (getAffectedRows(result) === 0) {
+      throw new UserFacingError(PINTEREST_NOT_CONNECTED_MESSAGE);
     }
   } finally {
     await sqlite.close();
   }
 }
 
-export async function markPinterestConnectionHealthy(householdId: string) {
-  const { db, sqlite } = await openDatabase();
+/** Row count for either driver's write result. */
+export function getAffectedRows(result: unknown) {
+  const { changes, rowsAffected } = result as { changes?: number; rowsAffected?: number };
+  return changes ?? rowsAffected ?? 0;
+}
 
+async function findConnection(householdId: string) {
+  const { db, sqlite } = await openDatabase();
   try {
-    await db.update(pinterestAccounts)
-      .set({
-        connectionStatus: "active",
-        lastSyncError: null,
-        syncInProgressAt: null,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(and(eq(pinterestAccounts.householdId, householdId), eq(pinterestAccounts.provider, "pinterest")))
-      .run();
+    const connection = await db.query.pinterestAccounts.findFirst({
+      where: (table, { and, eq }) => and(eq(table.householdId, householdId), eq(table.provider, "pinterest")),
+    });
+    if (!connection) throw new UserFacingError(PINTEREST_NOT_CONNECTED_MESSAGE);
+    return connection;
   } finally {
     await sqlite.close();
   }
 }
 
 export async function getValidPinterestAccessToken(householdId: string) {
-  const { db, sqlite } = await openDatabase();
+  const connection = await findConnection(householdId);
+  // Without a refresh token the API itself decides whether the access token still works.
+  return shouldRefreshConnection(connection) && connection.refreshTokenEncrypted
+    ? refreshConnection(connection)
+    : decryptSecret(connection.accessTokenEncrypted);
+}
+
+/**
+ * Runs `request` with a valid token. A 401 gets one refresh and one retry; the
+ * connection needs reauthorization only when the refreshed token is rejected too.
+ */
+export async function withPinterestAccessToken<T>(
+  householdId: string,
+  request: (accessToken: string) => Promise<T>,
+): Promise<T> {
+  const token = await getValidPinterestAccessToken(householdId);
+  try {
+    return await request(token);
+  } catch (error) {
+    if (!isUnauthorized(error)) throw error;
+  }
+
+  const connection = await findConnection(householdId);
+  const storedToken = decryptSecret(connection.accessTokenEncrypted);
+  if (storedToken === token && !connection.refreshTokenEncrypted) {
+    await markReauthorizationRequired(connection);
+    throw new PinterestReauthorizationError();
+  }
+  const nextToken = storedToken === token ? await refreshConnection(connection) : storedToken;
 
   try {
-    const connection = await db.query.pinterestAccounts.findFirst({
-      where: (table, { and, eq }) => and(eq(table.householdId, householdId), eq(table.provider, "pinterest")),
-    });
+    return await request(nextToken);
+  } catch (error) {
+    if (!isUnauthorized(error)) throw error;
+    await markReauthorizationRequired(await findConnection(householdId));
+    throw new PinterestReauthorizationError();
+  }
+}
 
-    if (!connection) {
-      throw new Error("Pinterest is not connected for this kitchen.");
+function isUnauthorized(error: unknown) {
+  return error instanceof PinterestApiError && error.status === 401;
+}
+
+async function refreshConnection(connection: ConnectionRow): Promise<string> {
+  const { householdId, refreshTokenEncrypted } = connection;
+  if (!refreshTokenEncrypted) throw new PinterestReauthorizationError();
+
+  let refreshed: TokenResponse;
+  try {
+    refreshed = await refreshPinterestToken(decryptSecret(refreshTokenEncrypted));
+  } catch (error) {
+    // Another request may have rotated the token while this one was in flight.
+    const current = await findConnection(householdId);
+    if (current.refreshTokenEncrypted !== refreshTokenEncrypted) {
+      return decryptSecret(current.accessTokenEncrypted);
     }
+    logError("pinterest.oauth.refresh_failed", error, { target: { householdId } });
+    if (!isInvalidGrant(error)) throw error;
+    await markReauthorizationRequired(connection);
+    throw new PinterestReauthorizationError();
+  }
 
-    if (!shouldRefreshConnection(connection)) {
-      return decryptSecret(connection.accessTokenEncrypted);
-    }
-
-    if (!connection.refreshTokenEncrypted) {
-      await markConnectionStatus(householdId, "reauthorization_required", "Missing refresh token.");
-      throw new Error("Pinterest needs to be reconnected.");
-    }
-
-    const refreshToken = decryptSecret(connection.refreshTokenEncrypted);
-    const refreshed = await refreshPinterestToken(refreshToken).catch(async (error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      await markConnectionStatus(householdId, "reauthorization_required", message);
-      throw error;
-    });
-
-    const accessTokenEncrypted = encryptSecret(refreshed.access_token);
-    const refreshTokenEncrypted = refreshed.refresh_token
-      ? encryptSecret(refreshed.refresh_token)
-      : connection.refreshTokenEncrypted;
+  const { db, sqlite } = await openDatabase();
+  try {
     const now = new Date().toISOString();
-
-    await db.update(pinterestAccounts)
+    const result = await db.update(pinterestAccounts)
       .set({
-        accessTokenEncrypted,
-        refreshTokenEncrypted,
+        accessTokenEncrypted: encryptSecret(refreshed.access_token),
+        refreshTokenEncrypted: refreshed.refresh_token
+          ? encryptSecret(refreshed.refresh_token)
+          : refreshTokenEncrypted,
         scope: refreshed.scope ?? connection.scope,
         accessTokenExpiresAt: expiresAtFromSeconds(refreshed.expires_in),
         refreshTokenExpiresAt: refreshed.refresh_token_expires_in
@@ -454,16 +492,25 @@ export async function getValidPinterestAccessToken(householdId: string) {
         lastRefreshAttemptAt: now,
         lastRefreshSucceededAt: now,
         connectionStatus: "active",
-        lastSyncError: null,
         updatedAt: now,
       })
-      .where(and(eq(pinterestAccounts.householdId, householdId), eq(pinterestAccounts.provider, "pinterest")))
+      .where(and(
+        eq(pinterestAccounts.pinterestAccountId, connection.pinterestAccountId),
+        eq(pinterestAccounts.refreshTokenEncrypted, refreshTokenEncrypted),
+      ))
       .run();
-
-    return refreshed.access_token;
+    if (getAffectedRows(result) > 0) return refreshed.access_token;
   } finally {
     await sqlite.close();
   }
+
+  return decryptSecret((await findConnection(householdId)).accessTokenEncrypted);
+}
+
+function isInvalidGrant(error: unknown) {
+  return error instanceof PinterestApiError
+    && (error.status === 400 || error.status === 401)
+    && /invalid[\s_-]*grant|(invalid|expired|revoked)[^"]*refresh[\s_-]*token|refresh[\s_-]*token[^"]*(invalid|expired|revoked)/i.test(error.message);
 }
 
 async function refreshPinterestToken(refreshToken: string) {
@@ -473,42 +520,32 @@ async function refreshPinterestToken(refreshToken: string) {
   params.set("grant_type", "refresh_token");
   params.set("refresh_token", refreshToken);
 
-  const response = await fetch(`${getApiBaseUrl().replace(/\/$/, "")}/oauth/token`, {
+  const response = await pinterestFetch(`${getApiBaseUrl().replace(/\/$/, "")}/oauth/token`, {
     method: "POST",
     headers: {
       Authorization: buildBasicAuthHeader(clientId, clientSecret),
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: params.toString(),
-  });
+  }, { action: "Pinterest token refresh" });
 
-  const raw = await response.text();
-
-  if (!response.ok) {
-    logError(
-      "pinterest.oauth.refresh_failed",
-      new Error(
-        `Pinterest token refresh failed (${response.status} ${response.statusText}): ${raw}`,
-      ),
-    );
-    throw new Error(PINTEREST_REFRESH_FAILURE_MESSAGE);
-  }
-
-  return JSON.parse(raw) as TokenResponse;
+  return (await response.json()) as TokenResponse;
 }
 
-async function markConnectionStatus(householdId: string, status: ConnectionRow["connectionStatus"], errorMessage: string) {
+/** Only applies while the rejected tokens are still the stored ones. */
+async function markReauthorizationRequired(connection: ConnectionRow) {
   const { db, sqlite } = await openDatabase();
-
   try {
     await db.update(pinterestAccounts)
       .set({
-        connectionStatus: status,
-        lastSyncError: errorMessage,
-        syncInProgressAt: null,
+        connectionStatus: "reauthorization_required",
+        lastSyncError: PINTEREST_RECONNECT_MESSAGE,
         updatedAt: new Date().toISOString(),
       })
-      .where(and(eq(pinterestAccounts.householdId, householdId), eq(pinterestAccounts.provider, "pinterest")))
+      .where(and(
+        eq(pinterestAccounts.pinterestAccountId, connection.pinterestAccountId),
+        eq(pinterestAccounts.accessTokenEncrypted, connection.accessTokenEncrypted),
+      ))
       .run();
   } finally {
     await sqlite.close();
@@ -538,11 +575,15 @@ function deriveConnectionStatus(connection: ConnectionRow): PinterestConnectionS
     return "revoked";
   }
 
-  if (!connection.accessTokenExpiresAt) {
+  // An expired access token is routine while the refresh token still works.
+  const expiresAt = connection.refreshTokenEncrypted
+    ? connection.refreshTokenExpiresAt
+    : connection.accessTokenExpiresAt;
+  if (!expiresAt) {
     return "active";
   }
 
-  const expirationMs = new Date(connection.accessTokenExpiresAt).getTime();
+  const expirationMs = new Date(expiresAt).getTime();
 
   if (Number.isNaN(expirationMs)) {
     return "active";

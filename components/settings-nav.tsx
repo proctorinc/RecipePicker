@@ -32,16 +32,16 @@ export function SettingsNav({
 
   return (
     <div className="flex flex-wrap gap-2">
-      {navItems.map((item) => (
+      {navItems.map((item) => {
+        const isCurrent = pathname.startsWith(item.href);
+        return (
         <AppTransitionLink
           key={item.href}
           href={item.href}
-          prefetch
+          aria-current={isCurrent ? "page" : undefined}
           className={cn(
             "rounded-full px-4 py-2 text-sm font-medium transition",
-            (item.href === "/settings"
-              ? pathname === item.href
-              : pathname.startsWith(item.href))
+            isCurrent
               ? "bg-primary text-primary-foreground shadow-sm"
               : "bg-secondary text-secondary-foreground hover:bg-secondary/80",
           )}
@@ -49,7 +49,8 @@ export function SettingsNav({
         >
           {item.label}
         </AppTransitionLink>
-      ))}
+        );
+      })}
     </div>
   );
 }

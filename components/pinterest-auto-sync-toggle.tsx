@@ -5,6 +5,7 @@ import { useFormStatus } from "react-dom";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useActionResult } from "@/components/use-action-result";
 import { Switch } from "@/components/ui/switch";
 import { setPinterestAutoSyncEnabledAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -34,14 +35,14 @@ export function PinterestAutoSyncToggle({
     setChecked(enabled);
   }, [enabled]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
+    } else {
+      toast.error(result.message);
       setChecked(enabled);
     }
-  }, [enabled, state]);
+  });
 
   return (
     <form

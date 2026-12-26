@@ -18,6 +18,7 @@ import { households, householdMembers, userAccessTiers } from "@/lib/server/db";
 import {
   ADMIN_ROLE_OVERRIDE_COOKIE,
   canConfigureAi,
+  clearAppRoleCache,
   getCurrentUserAccess,
   normalizeAppRole,
   normalizeRoleOverride,
@@ -57,6 +58,7 @@ function setNodeEnv(value: string | undefined) {
 }
 
 beforeEach(() => {
+  clearAppRoleCache();
   originalNodeEnv = process.env.NODE_ENV;
   setNodeEnv("development");
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "food-picker-access-"));

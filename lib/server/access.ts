@@ -43,7 +43,7 @@ export const getCurrentUserAccess = cache(async function getCurrentUserAccess():
     throw new AuthenticationError();
   }
 
-  const user = await currentUser();
+  const actualAppRole = await getActualAppRole(userId);
   const cookieStore = await cookies();
   const { db, sqlite } = await openDatabase();
 
@@ -51,7 +51,6 @@ export const getCurrentUserAccess = cache(async function getCurrentUserAccess():
     const row = await db.query.userAccessTiers.findFirst({
       where: (table, { eq }) => eq(table.clerkUserId, userId),
     });
-    const actualAppRole = normalizeAppRole(user?.publicMetadata?.appRole ?? user?.publicMetadata?.role);
     const subscriptionTier = normalizeSubscriptionTier(row?.subscriptionTier);
     const roleOverride = actualAppRole === "admin"
       ? normalizeRoleOverride(cookieStore.get(ADMIN_ROLE_OVERRIDE_COOKIE)?.value)
@@ -89,6 +88,25 @@ export const getCurrentUserAccess = cache(async function getCurrentUserAccess():
     await sqlite.close();
   }
 });
+
+const APP_ROLE_TTL_MS = 60_000;
+const appRoleCache = new Map<string, { role: AppRole; expiresAt: number }>();
+
+/** Clerk is asked at most once a minute per user, the same lifetime as its session tokens. */
+async function getActualAppRole(clerkUserId: string): Promise<AppRole> {
+  const cached = appRoleCache.get(clerkUserId);
+  if (cached && cached.expiresAt > Date.now()) return cached.role;
+
+  const user = await currentUser();
+  const role = normalizeAppRole(user?.publicMetadata?.appRole ?? user?.publicMetadata?.role);
+  if (appRoleCache.size >= 1_000) appRoleCache.clear();
+  if (user) appRoleCache.set(clerkUserId, { role, expiresAt: Date.now() + APP_ROLE_TTL_MS });
+  return role;
+}
+
+export function clearAppRoleCache() {
+  appRoleCache.clear();
+}
 
 export async function requireAdminAccess() {
   const context = await getCurrentUserAccess();

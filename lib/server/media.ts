@@ -1,3 +1,7 @@
+import { del } from "@vercel/blob";
+
+import { logWarn } from "@/lib/server/logger";
+
 type PinImageCandidate = {
   url: string;
   width: number | null;
@@ -331,4 +335,35 @@ function readNumber(value: unknown) {
 function isImageUrl(value: string) {
   return /^https?:\/\//.test(value)
     && /\.(jpg|jpeg|png|webp|gif)(\?.*)?$/i.test(value);
+}
+
+export function getBlobCredentials() {
+  return {
+    token: process.env.BLOB_READ_WRITE_TOKEN ?? process.env.RECIPES_BLOB_READ_WRITE_TOKEN,
+    storeId: process.env.BLOB_STORE_ID ?? process.env.RECIPES_BLOB_STORE_ID,
+  };
+}
+
+/** Deletes a file this app uploaded. Any other URL is ignored, and failures are only logged. */
+export async function deleteUploadedImage(url: string | null | undefined): Promise<void> {
+  if (!url || !isOwnBlobUrl(url)) return;
+  try {
+    await del(url, getBlobCredentials());
+  } catch (error) {
+    logWarn("media.blob_delete_failed", {
+      result: { reason: error instanceof Error ? error.name : "UnknownError" },
+    });
+  }
+}
+
+export function isOwnBlobUrl(value: string) {
+  const { token, storeId } = getBlobCredentials();
+  const ownStoreId = (storeId?.replace(/^store_/, "") || token?.match(/^vercel_blob_rw_([^_]+)_/)?.[1])?.toLowerCase();
+  if (!ownStoreId) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname === `${ownStoreId}.public.blob.vercel-storage.com`;
+  } catch {
+    return false;
+  }
 }

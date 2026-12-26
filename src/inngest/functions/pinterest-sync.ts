@@ -1,15 +1,40 @@
-import type { GetStepTools } from "inngest";
+import { NonRetriableError, RetryAfterError, type GetStepTools } from "inngest";
 
 import { inngest } from "@/src/inngest/client";
 import { PINTEREST_SYNC_REQUESTED_EVENT } from "@/src/inngest/events";
-import { markPinterestSyncJobFailure, processPinterestSyncJobPage, queueDueNightlyPinterestSyncs } from "@/lib/server/sync";
+import { isUserFacingError } from "@/lib/server/errors";
+import { logError } from "@/lib/server/logger";
+import {
+  describePinterestSyncError,
+  markPinterestSyncJobFailure,
+  PINTEREST_SYNC_MAX_RETRY_DELAY_MS,
+  processPinterestSyncJobPage,
+  queueDueNightlyPinterestSyncs,
+} from "@/lib/server/sync";
+import { PinterestApiError } from "@/src/pinterest-api";
 
 type WorkflowStep = Pick<GetStepTools<typeof inngest>, "run">;
 
-async function runWorkflow(jobId: string, step: WorkflowStep) {
+/** Logs the detail and tells Inngest whether, and when, to try the page again. */
+async function runPage(jobId: string) {
+  try {
+    return await processPinterestSyncJobPage(jobId);
+  } catch (error) {
+    logError("pinterest.sync.page_failed", error, { target: { jobId } });
+    const message = describePinterestSyncError(error);
+    if (isUserFacingError(error)) throw new NonRetriableError(message);
+    if (error instanceof PinterestApiError && error.retryAfterMs !== null) {
+      if (error.retryAfterMs > PINTEREST_SYNC_MAX_RETRY_DELAY_MS) throw new NonRetriableError(message);
+      throw new RetryAfterError(message, error.retryAfterMs);
+    }
+    throw new Error(message);
+  }
+}
+
+export async function runPinterestSyncWorkflow(jobId: string, step: WorkflowStep) {
   let page = 1;
   while (true) {
-    const result = await step.run(`page-${page}`, () => processPinterestSyncJobPage(jobId));
+    const result = await step.run(`page-${page}`, () => runPage(jobId));
     if (result.status !== "continued") return result;
     page += 1;
   }
@@ -26,15 +51,16 @@ export const pinterestSyncRunner = inngest.createFunction(
     },
   },
   async ({ event, step }) => {
-    return runWorkflow(event.data.jobId, step);
+    return runPinterestSyncWorkflow(event.data.jobId, step);
   },
 );
 
 export const pinterestNightlySyncScheduler = inngest.createFunction(
   {
     id: "pinterest-nightly-sync-scheduler",
-    triggers: { cron: "* * * * *" },
+    triggers: { cron: "*/15 * * * *" },
     retries: 2,
+    concurrency: 1,
   },
   async () => queueDueNightlyPinterestSyncs(),
 );

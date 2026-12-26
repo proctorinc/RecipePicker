@@ -47,25 +47,13 @@ export function updateRequestContext(
     return null;
   }
 
-  const next: RequestContext = {
-    ...current,
-    ...patch,
-    actor: patch.actor
-      ? {
-          ...current.actor,
-          ...patch.actor,
-        }
-      : current.actor,
-    target: patch.target
-      ? {
-          ...current.target,
-          ...patch.target,
-        }
-      : current.target,
-  };
-
-  storage.enterWith(next);
-  return next;
+  // Mutated in place: `enterWith` inside an awaited helper is undone when the
+  // helper returns, so callers would never see the actor it resolved.
+  const { actor, target, ...rest } = patch;
+  Object.assign(current, rest);
+  if (actor) current.actor = { ...current.actor, ...actor };
+  if (target) current.target = { ...current.target, ...target };
+  return current;
 }
 
 export function ensureRequestContext(input: {

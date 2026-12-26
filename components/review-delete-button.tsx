@@ -1,48 +1,30 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useTransition } from "react";
 import { toast } from "sonner";
 
 import { deleteRecipeReviewAction } from "@/lib/actions/operations";
-import type { ActionState } from "@/lib/actions/types";
 import { Button } from "@/components/ui/button";
 
-const initialActionState: ActionState = {
-  status: "idle",
-  message: "",
-};
+export function ReviewDeleteButton({ reviewId }: { reviewId: string }) {
+  const [isPending, startTransition] = useTransition();
 
-export function ReviewDeleteButton({
-  reviewId,
-  onSuccess,
-}: {
-  reviewId: string;
-  onSuccess?: () => void;
-}) {
-  const [state, formAction] = useActionState(deleteRecipeReviewAction, initialActionState);
-
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-      onSuccess?.();
-    } else if (state.status === "error") {
-      toast.error(state.message);
-    }
-  }, [onSuccess, state]);
+  // Awaited here rather than in an effect: a successful delete can unmount this
+  // button before an effect would run.
+  function remove() {
+    if (isPending || !window.confirm("Delete this review?")) return;
+    const formData = new FormData();
+    formData.set("reviewId", reviewId);
+    startTransition(async () => {
+      const result = await deleteRecipeReviewAction({ status: "idle", message: "" }, formData);
+      if (result.status === "success") toast.success(result.message);
+      else toast.error(result.message);
+    });
+  }
 
   return (
-    <form
-      action={formAction}
-      onSubmit={(event) => {
-        if (!window.confirm("Delete this review?")) {
-          event.preventDefault();
-        }
-      }}
-    >
-      <input type="hidden" name="reviewId" value={reviewId} />
-      <Button type="submit" variant="ghost" size="sm">
-        Delete
-      </Button>
-    </form>
+    <Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={remove}>
+      Delete
+    </Button>
   );
 }

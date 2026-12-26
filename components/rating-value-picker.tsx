@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 type RatingValuePickerProps = {
   value: number;
   onChange: (value: number) => void;
@@ -14,6 +16,7 @@ export function RatingValuePicker({
   disabled = false,
 }: RatingValuePickerProps) {
   const valueString = value.toFixed(1);
+  const [typedValue, setTypedValue] = useState<string | null>(null);
 
   return (
     <>
@@ -38,9 +41,12 @@ export function RatingValuePicker({
         min="0"
         max="5"
         step="0.1"
-        value={valueString}
+        value={typedValue ?? valueString}
         disabled={disabled}
+        onBlur={() => setTypedValue(null)}
         onChange={(event) => {
+          setTypedValue(event.target.value);
+          if (!event.target.value) return;
           const nextValue = Number(event.target.value);
           if (Number.isFinite(nextValue) && nextValue >= 0 && nextValue <= 5) {
             onChange(Math.round(nextValue * 10) / 10);

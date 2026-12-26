@@ -32,10 +32,13 @@ import {
 import {
   requireOwnerOrAdminIntegrationAccess,
 } from "@/lib/server/access";
+import { formatTimeUntil } from "@/lib/pinterest-sync-progress";
 import { isAuthorizationError } from "@/lib/server/errors";
+import { logWarn, serializeError } from "@/lib/server/logger";
 import {
   type PinterestConnectionStatus,
   getPinterestConnectionSummary,
+  listRemotePinterestBoards,
 } from "@/lib/server/pinterest";
 import { getBoardSyncOptions, getPinterestSyncHistory } from "@/lib/server/queries";
 import {
@@ -70,9 +73,18 @@ export default async function PinterestSettingsPage({
 
   const { household, access: appAccess } = integrationAccess;
 
-  const [boards, connection, syncRuns] = await Promise.all([
+  const connection = await getPinterestConnectionSummary(household.householdId);
+  let boardsUnavailable = false;
+  if (!["not_connected", "reauthorization_required", "revoked"].includes(connection.status)) {
+    try {
+      await listRemotePinterestBoards(household.householdId);
+    } catch (error) {
+      logWarn("pinterest.boards.load_failed", { error: serializeError(error) });
+      boardsUnavailable = true;
+    }
+  }
+  const [boards, syncRuns] = await Promise.all([
     getBoardSyncOptions(),
-    getPinterestConnectionSummary(household.householdId),
     getPinterestSyncHistory(1),
   ]);
   const latestSync = syncRuns[0] ?? null;
@@ -93,11 +105,11 @@ export default async function PinterestSettingsPage({
     "reauthorization_required",
     "revoked",
   ].includes(connection.status);
-  const nextAutoSyncAt = getNextPinterestAutoSyncEligibleAt({
+  const nextSyncIn = formatTimeUntil(getNextPinterestAutoSyncEligibleAt({
     autoSyncEnabled: connection.autoSyncEnabled,
-    lastSyncAttemptAt: connection.lastSyncAttemptAt,
+    lastSyncAttemptAt: connection.lastNewPinSyncAttemptAt ?? connection.lastSyncAttemptAt,
     subscriptionTier: appAccess.subscriptionTier,
-  });
+  }));
 
   return (
     <div className="space-y-6">
@@ -134,22 +146,20 @@ export default async function PinterestSettingsPage({
           <div className="space-y-4">
             <div className="flex flex-wrap items-start gap-3">
               {canManagePinterest && connection.status === "not_connected" ? (
-                <AppTransitionLink
+                <a
                   href="/api/pinterest/connect?returnTo=/settings/pinterest"
-                  prefetch
                   className={buttonVariants({ variant: "default" })}
                 >
                   Connect Pinterest
-                </AppTransitionLink>
+                </a>
               ) : null}
               {canManagePinterest && requiresReconnect ? (
-                <AppTransitionLink
+                <a
                   href="/api/pinterest/connect?returnTo=/settings/pinterest"
-                  prefetch
                   className={buttonVariants({ variant: "default" })}
                 >
                   Reconnect Pinterest
-                </AppTransitionLink>
+                </a>
               ) : null}
               {canManagePinterest && connection.status !== "not_connected" ? (
                 <PinterestConnectionSettings />
@@ -167,7 +177,7 @@ export default async function PinterestSettingsPage({
               <CardDescription>
                 {connection.status === "not_connected"
                   ? "Connect Pinterest to start syncing boards."
-                  : `New pin checks run ${syncFrequency}; a full sync runs nightly at midnight in the kitchen time zone.`}
+                  : `New pin checks run ${syncFrequency}; a full sync runs nightly, shortly after midnight in the kitchen time zone.`}
               </CardDescription>
             </div>
             <AppTransitionLink
@@ -183,7 +193,7 @@ export default async function PinterestSettingsPage({
             <PinterestSyncProgress run={latestSync} />
           ) : latestSync ? (
             <p className="text-sm text-muted-foreground">
-              {latestSync.status === "success" ? "Last sync succeeded" : "Last sync failed"}{" "}
+              {latestSync.status === "success" ? "Last sync succeeded" : latestSync.status === "cancelled" ? "Last sync was cancelled" : "Last sync failed"}{" "}
               {formatRelativeTimeShort(latestSync.startedAt)} · {latestSync.createdRecipeCount} added, {latestSync.removedRecipeCount} removed, {latestSync.restoredRecipeCount} restored.
               {latestSync.message ? ` ${latestSync.message}` : ""}
             </p>
@@ -201,8 +211,8 @@ export default async function PinterestSettingsPage({
                 ? "Automatic sync is off."
                 : syncInProgress
                   ? "Automatic sync is running now."
-                  : nextAutoSyncAt && new Date(nextAutoSyncAt).getTime() > Date.now()
-                    ? <>Next sync is eligible {formatRelativeTimeShort(nextAutoSyncAt)}.</>
+                  : nextSyncIn
+                    ? `The next new-pin sync can run ${nextSyncIn}, when you open the feed.`
                     : "The next new-pin sync can run when you open the feed."}
             </p>
           ) : null}
@@ -233,6 +243,11 @@ export default async function PinterestSettingsPage({
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
+          {boardsUnavailable ? (
+            <p className="rounded-[18px] bg-destructive/10 px-4 py-3 text-sm text-destructive">
+              Pinterest boards could not be loaded, so new boards may be missing. Try again in a minute.
+            </p>
+          ) : null}
           <div className="space-y-3 md:hidden">
             {syncedBoards.length === 0 ? <p className="rounded-2xl border border-dashed border-border/60 px-4 py-8 text-center text-sm text-muted-foreground">No boards are selected for sync yet. Connect Pinterest, then choose the boards you want to include.</p> : null}
             {syncedBoards.map((board) => (
@@ -241,7 +256,7 @@ export default async function PinterestSettingsPage({
                 {board.name ? <p className="text-xs text-muted-foreground">{board.boardId}</p> : null}
                 <p className="mt-2 text-sm text-muted-foreground">Last synced <LocalDateTime value={board.lastSyncedAt} /></p>
                 <div className="mt-3 text-sm"><Stat label="Pins" value={board.pinCount} /></div>
-                {canManagePinterest ? <div className="mt-4 flex flex-wrap gap-2"><ActionForm action={setBoardSyncEnabledAction} fields={{ boardId: board.boardId, boardName: board.name ?? "", syncEnabled: "false" }} buttonVariant="ghost">Disable</ActionForm></div> : null}
+                {canManagePinterest ? <div className="mt-4 flex flex-wrap gap-2"><ActionForm action={setBoardSyncEnabledAction} fields={{ boardId: board.boardId, boardName: board.name ?? "", syncEnabled: "false" }} buttonVariant="ghost" confirmMessage={`Stop syncing ${board.name ?? "this board"}? Its recipes stay in your library.`}>Disable</ActionForm></div> : null}
               </div>
             ))}
           </div>
@@ -294,6 +309,7 @@ export default async function PinterestSettingsPage({
                               syncEnabled: "false",
                             }}
                             buttonVariant="ghost"
+                            confirmMessage={`Stop syncing ${board.name ?? "this board"}? Its recipes stay in your library.`}
                           >
                             Disable
                           </ActionForm>

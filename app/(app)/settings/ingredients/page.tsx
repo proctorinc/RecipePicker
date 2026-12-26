@@ -64,25 +64,11 @@ export default async function IngredientSettingsPage({
               </p>
               {queue.totalPages > 1 ? (
                 <div className="flex items-center gap-2">
-                  <AppTransitionLink
-                    href={previousHref}
-                    prefetch
-                    aria-disabled={queue.page <= 1}
-                    className="rounded-full border border-border px-4 py-2 text-foreground transition hover:bg-secondary aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                  >
-                    Previous
-                  </AppTransitionLink>
+                  <PageLink href={queue.page > 1 ? previousHref : null}>Previous</PageLink>
                   <span>
                     Page {queue.page} of {queue.totalPages}
                   </span>
-                  <AppTransitionLink
-                    href={nextHref}
-                    prefetch
-                    aria-disabled={queue.page >= queue.totalPages}
-                    className="rounded-full border border-border px-4 py-2 text-foreground transition hover:bg-secondary aria-disabled:pointer-events-none aria-disabled:opacity-50"
-                  >
-                    Next
-                  </AppTransitionLink>
+                  <PageLink href={queue.page < queue.totalPages ? nextHref : null}>Next</PageLink>
                 </div>
               ) : null}
             </div>
@@ -101,4 +87,11 @@ export default async function IngredientSettingsPage({
       </Card>
     </div>
   );
+}
+
+function PageLink({ href, children }: { href: string | null; children: string }) {
+  const className = "rounded-full border border-border px-4 py-2 text-foreground transition hover:bg-secondary aria-disabled:pointer-events-none aria-disabled:opacity-50";
+  return href
+    ? <AppTransitionLink href={href} className={className}>{children}</AppTransitionLink>
+    : <span aria-disabled="true" className={className}>{children}</span>;
 }

@@ -1,91 +1,81 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthorizationError } from "@/lib/server/errors";
 
-const {
-  mockRequireAdminAccess,
-  mockRequireHouseholdContext,
-  mockRequireHouseholdRole,
-  mockRunManualBoardSync,
-} = vi.hoisted(() => ({
-  mockRequireAdminAccess: vi.fn(),
-  mockRequireHouseholdContext: vi.fn(),
-  mockRequireHouseholdRole: vi.fn(),
-  mockRunManualBoardSync: vi.fn(),
+const mocks = vi.hoisted(() => ({
+  requireAdminAccess: vi.fn(),
+  requireHouseholdContext: vi.fn(),
+  requireHouseholdRole: vi.fn(),
+  requestPinterestSync: vi.fn(),
+  saveSubscription: vi.fn(),
 }));
 
 vi.mock("@/lib/server/auth", () => ({
-  requireHouseholdContext: mockRequireHouseholdContext,
-  requireHouseholdRole: mockRequireHouseholdRole,
+  requireHouseholdContext: mocks.requireHouseholdContext,
+  requireHouseholdRole: mocks.requireHouseholdRole,
 }));
-
-vi.mock("@/lib/server/access", () => ({
-  requireAdminAccess: mockRequireAdminAccess,
-}));
-
+vi.mock("@/lib/server/access", () => ({ requireAdminAccess: mocks.requireAdminAccess }));
 vi.mock("@/lib/server/sync", () => ({
-  runManualBoardSync: mockRunManualBoardSync,
-  runManualSyncAllBoards: vi.fn(),
+  PinterestSyncBusyError: class extends Error {},
+  requestPinterestSync: mocks.requestPinterestSync,
+  retryPinterestSync: vi.fn(),
+  cancelPinterestSync: vi.fn(),
 }));
-
-vi.mock("@/lib/server/extract", () => ({
-  extractRecipes: vi.fn(),
-}));
-
 vi.mock("@/lib/server/database", () => ({
-  openDatabase: vi.fn(),
+  openDatabase: async () => ({
+    db: {
+      insert: () => ({ values: () => ({ onConflictDoUpdate: () => ({ run: mocks.saveSubscription }) }) }),
+    },
+    sqlite: { close: async () => {} },
+  }),
 }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-vi.mock("@/lib/server/logger", async () => {
-  const actual = await vi.importActual<typeof import("@/lib/server/logger")>(
-    "@/lib/server/logger",
-  );
-  return actual;
+import { forcePinterestResyncAction, setBoardSyncEnabledAction } from "@/lib/actions/board-actions";
+import { PinterestSyncBusyError } from "@/lib/server/sync";
+
+const idle = { status: "idle" as const, message: "" };
+
+function boardForm() {
+  const formData = new FormData();
+  formData.set("boardId", "board_1");
+  formData.set("boardName", "Dinner");
+  formData.set("syncEnabled", "true");
+  return formData;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
 });
 
-vi.mock("next/cache", () => ({
-  revalidatePath: vi.fn(),
-}));
+describe("setBoardSyncEnabledAction", () => {
+  it("blocks non-owners", async () => {
+    mocks.requireHouseholdRole.mockRejectedValue(new AuthorizationError("This action requires owner access."));
 
-import {
-  forcePinterestResyncAction,
-  syncBoardAction,
-} from "@/lib/actions/board-actions";
-
-describe("syncBoardAction", () => {
-  it("blocks non-owners from triggering board sync", async () => {
-    mockRequireHouseholdRole.mockRejectedValue(
-      new AuthorizationError("This action requires owner access."),
-    );
-
-    const formData = new FormData();
-    formData.set("boardId", "board_1");
-
-    const result = await syncBoardAction(
-      { status: "idle", message: "" },
-      formData,
-    );
-
-    expect(result).toEqual({
+    expect(await setBoardSyncEnabledAction(idle, boardForm())).toEqual({
       status: "error",
       message: "You do not have permission for this action.",
     });
-    expect(mockRunManualBoardSync).not.toHaveBeenCalled();
+    expect(mocks.saveSubscription).not.toHaveBeenCalled();
+    expect(mocks.requestPinterestSync).not.toHaveBeenCalled();
+  });
+
+  it("reports success when the board is saved while another sync is running", async () => {
+    mocks.requireHouseholdRole.mockResolvedValue({ householdId: "household", clerkUserId: "user" });
+    mocks.requestPinterestSync.mockRejectedValue(new PinterestSyncBusyError());
+
+    const result = await setBoardSyncEnabledAction(idle, boardForm());
+
+    expect(mocks.saveSubscription).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "success", message: expect.stringContaining("next one") });
   });
 });
 
 describe("forcePinterestResyncAction", () => {
   it("blocks standard owners from forcing a Pinterest resync", async () => {
-    mockRequireAdminAccess.mockRejectedValue(
-      new AuthorizationError("This page requires admin access."),
-    );
+    mocks.requireAdminAccess.mockRejectedValue(new AuthorizationError("This page requires admin access."));
 
-    const result = await forcePinterestResyncAction(
-      { status: "idle", message: "" },
-      new FormData(),
-    );
-
-    expect(result).toEqual({
+    expect(await forcePinterestResyncAction(idle, new FormData())).toEqual({
       status: "error",
       message: "You do not have permission for this action.",
     });

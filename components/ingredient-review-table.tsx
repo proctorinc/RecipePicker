@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useState, useTransition } from "react";
+import { useActionState, useEffect, useState, useTransition, type FormEvent } from "react";
 import { useFormStatus } from "react-dom";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useActionResult } from "@/components/use-action-result";
 import { filterIngredientUnitOptions } from "@/lib/ingredient-units";
 import {
   parseIngredientReviewPageWithAiAction,
@@ -30,48 +30,47 @@ export function IngredientReviewTable({
   recipeId: string | null;
   aiEnabled: boolean;
 }) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [index, setIndex] = useState(0);
-  const [isRefreshing, startTransition] = useTransition();
+  const [reviewedIds, setReviewedIds] = useState<string[]>([]);
+  const [reviewedCount, setReviewedCount] = useState(0);
   const [parseState, parseAction] = useActionState(parseIngredientReviewPageWithAiAction, initialState);
-  const item = items[index] ?? null;
+  // Tracked by ID because the queue shifts whenever the server refreshes it.
+  const remaining = items.filter((entry) => !reviewedIds.includes(entry.ingredientId));
+  const item = remaining[0] ?? null;
 
-  useEffect(() => { setIndex((value) => Math.min(value, Math.max(items.length - 1, 0))); }, [items]);
   useEffect(() => {
-    if (parseState.status === "success") {
-      toast.success(parseState.message);
-      startTransition(() => router.refresh());
-    } else if (parseState.status === "error") {
-      toast.error(parseState.message);
-    }
-  }, [parseState, router, startTransition]);
+    setReviewedIds((current) => current.filter((id) => items.some((entry) => entry.ingredientId === id)));
+  }, [items]);
+  useActionResult(parseState, (result) => {
+    if (result.status === "success") toast.success(result.message);
+    else toast.error(result.message);
+  });
   if (!item) return <p className="text-sm text-muted-foreground">No ingredients are waiting for review.</p>;
 
   return (
     <>
       <div className="rounded-[24px] border border-border/60 bg-secondary/20 p-5">
-        <p className="font-medium">{items.length} ingredient{items.length === 1 ? "" : "s"} waiting on this page</p>
+        <p className="font-medium">{remaining.length} ingredient{remaining.length === 1 ? "" : "s"} waiting on this page</p>
         <p className="mt-1 text-sm text-muted-foreground">Review one at a time. Accept a good parse, adjust it, or mark it as not an ingredient.</p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <form action={parseAction}>
             <input type="hidden" name="page" value={page} />
             {recipeId ? <input type="hidden" name="recipeId" value={recipeId} /> : null}
-            <ParsePageButton aiEnabled={aiEnabled} refreshing={isRefreshing} />
+            <ParsePageButton aiEnabled={aiEnabled} />
           </form>
-          <Button variant="outline" onClick={() => setOpen(true)}>Review next ingredient</Button>
+          <Button variant="outline" onClick={() => { setReviewedCount(0); setOpen(true); }}>Review next ingredient</Button>
         </div>
         {!aiEnabled ? <p className="mt-3 text-sm text-muted-foreground">AI parsing needs an active shared connection. <Link className="underline underline-offset-4" href="/settings/ai">Set up AI</Link></p> : null}
-        {isRefreshing ? <p className="mt-3 text-sm text-muted-foreground">Loading more ingredients…</p> : null}
       </div>
       <IngredientReviewDialog
         item={item}
         open={open}
         onOpenChange={setOpen}
-        title={`Review ingredient ${index + 1} of ${items.length}`}
+        title={`Review ingredient ${reviewedCount + 1} of ${reviewedCount + remaining.length}`}
         onDone={() => {
-          if (index + 1 < items.length) setIndex(index + 1);
-          else { setOpen(false); startTransition(() => router.refresh()); }
+          setReviewedIds((current) => [...current, item.ingredientId]);
+          setReviewedCount((count) => count + 1);
+          if (remaining.length <= 1) setOpen(false);
         }}
       />
     </>
@@ -100,7 +99,7 @@ export function IngredientReviewDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{item.recipeTitle}</DialogDescription>
         </DialogHeader>
-        <IngredientReviewForm item={item} onDone={onDone} />
+        <IngredientReviewForm key={item.ingredientId} item={item} onDone={onDone} />
       </DialogContent>
     </Dialog>
   );
@@ -114,15 +113,27 @@ function IngredientReviewForm({ item, onDone }: {
   const [ingredientText, setIngredientText] = useState(item.parsedIngredientText ?? "");
   const [notes, setNotes] = useState(item.notes ?? "");
   const [canonicalIngredientId, setCanonicalIngredientId] = useState("");
-  const [state, formAction] = useActionState(reviewIngredientAction, initialState);
+  const [isPending, startTransition] = useTransition();
+  const hasChanges = serializeFields(item.measurements, item.parsedIngredientText ?? "", item.notes ?? "") !== serializeFields(measurements, ingredientText, notes);
 
-  useEffect(() => {
-    setMeasurements(item.measurements.map((measurement) => ({ ...measurement }))); setIngredientText(item.parsedIngredientText ?? "");
-    setNotes(item.notes ?? ""); setCanonicalIngredientId("");
-  }, [item]);
-  useEffect(() => { if (state.status === "success") { toast.success(state.message); onDone(); } else if (state.status === "error") toast.error(state.message); }, [state, onDone]);
+  // Awaited here rather than in an effect: accepting an item removes it from the
+  // refreshed queue, which can unmount this form before an effect would run.
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isPending) return;
+    const formData = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
+    startTransition(async () => {
+      const result = await reviewIngredientAction(initialState, formData);
+      if (result.status === "success") {
+        toast.success(result.message);
+        onDone();
+      } else {
+        toast.error(result.message);
+      }
+    });
+  }
 
-  return <form action={formAction} className="space-y-5">
+  return <form onSubmit={submit} className="space-y-5">
     <input type="hidden" name="ingredientId" value={item.ingredientId} />
     <input type="hidden" name="recipeId" value={item.recipeId} />
     <input type="hidden" name="canonicalIngredientId" value={canonicalIngredientId} />
@@ -137,7 +148,7 @@ function IngredientReviewForm({ item, onDone }: {
       <div><p className="font-medium">What we extracted</p><p className="text-sm text-muted-foreground">Correct any field that looks wrong, then accept it.</p></div>
       <div className="space-y-2">
         <p className="text-sm font-medium">Measurements</p>
-        {measurements.map((measurement, index) => <div key={measurement.id} className="grid grid-cols-[1fr_1fr_auto] gap-2"><Input value={measurement.amountText} onChange={(event) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, amountText: event.target.value } : entry))} placeholder="e.g. 2" /><MeasurementSearch value={measurement.unit} onChange={(unit) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, unit } : entry))} /><Button type="button" variant="ghost" size="sm" onClick={() => setMeasurements((current) => current.filter((entry) => entry.id !== measurement.id))}>Remove</Button></div>)}
+        {measurements.map((measurement, index) => <div key={measurement.id} className="grid grid-cols-[1fr_1fr_auto] gap-2"><Input value={measurement.amountText} onChange={(event) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, amountText: event.target.value } : entry))} placeholder="e.g. 2" aria-label={`Amount ${index + 1}`} /><MeasurementSearch value={measurement.unit} onChange={(unit) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, unit } : entry))} /><Button type="button" variant="ghost" size="sm" aria-label={`Remove measurement ${index + 1}`} onClick={() => setMeasurements((current) => current.filter((entry) => entry.id !== measurement.id))}>Remove</Button></div>)}
         <Button type="button" variant="outline" size="sm" onClick={() => setMeasurements((current) => [...current, { id: crypto.randomUUID(), amountText: "", amountValue: null, amountMaxValue: null, unit: "" }])}>Add measurement</Button>
       </div>
       <IngredientSearch
@@ -149,10 +160,14 @@ function IngredientReviewForm({ item, onDone }: {
       <Field label="Notes (optional)" name="notes" value={notes} onChange={setNotes} placeholder="e.g. finely chopped" />
     </div>
     <div className="flex flex-wrap gap-3">
-      <Button type="submit" name="action" value="accept">Accept{item.parsedIngredientText !== ingredientText || JSON.stringify(item.measurements.map(({ amountText, unit }) => ({ amountText, unit }))) !== JSON.stringify(measurements.map(({ amountText, unit }) => ({ amountText, unit })) || (item.notes ?? "") !== notes) ? " with changes" : ""}</Button>
-      <Button type="submit" name="action" value="reject" variant="outline">Not an ingredient</Button>
+      <Button type="submit" name="action" value="accept" disabled={isPending}>Accept{hasChanges ? " with changes" : ""}</Button>
+      <Button type="submit" name="action" value="reject" variant="outline" formNoValidate disabled={isPending}>Not an ingredient</Button>
     </div>
   </form>;
+}
+
+function serializeFields(measurements: Array<{ amountText: string; unit: string }>, ingredientText: string, notes: string) {
+  return JSON.stringify([measurements.map(({ amountText, unit }) => [amountText, unit]), ingredientText, notes]);
 }
 
 function Field({ label, name, value, onChange, placeholder, required = false }: { label: string; name: string; value: string; onChange: (value: string) => void; placeholder: string; required?: boolean }) {
@@ -242,10 +257,10 @@ function MeasurementSearch({ value, onChange }: { value: string; onChange: (valu
   </label>;
 }
 
-function ParsePageButton({ aiEnabled, refreshing }: { aiEnabled: boolean; refreshing: boolean }) {
+function ParsePageButton({ aiEnabled }: { aiEnabled: boolean }) {
   const { pending } = useFormStatus();
 
-  return <Button type="submit" disabled={!aiEnabled || pending || refreshing}>
+  return <Button type="submit" disabled={!aiEnabled || pending}>
     {pending ? "Parsing with AI..." : "Parse current page with AI"}
   </Button>;
 }

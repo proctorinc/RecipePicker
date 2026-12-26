@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   formatPinterestSyncTimeRemaining,
+  formatTimeUntil,
   getPinterestSyncProgressDisplay,
+  isPinterestSyncStale,
 } from "@/lib/pinterest-sync-progress";
 
 const startedAt = "2026-08-27T12:00:00.000Z";
@@ -38,5 +40,24 @@ describe("getPinterestSyncProgressDisplay", () => {
 describe("formatPinterestSyncTimeRemaining", () => {
   it("formats a compact time remaining label", () => {
     expect(formatPinterestSyncTimeRemaining(61_000)).toBe("2 min");
+  });
+});
+
+describe("isPinterestSyncStale", () => {
+  const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+
+  it("uses the newest sign of life", () => {
+    const run = { runStatus: "running", runStartedAt: minutesAgo(40) };
+    expect(isPinterestSyncStale({ ...run, jobUpdatedAt: minutesAgo(30), jobLastHeartbeatAt: minutesAgo(1) }, now)).toBe(false);
+    expect(isPinterestSyncStale({ ...run, jobUpdatedAt: minutesAgo(11), jobLastHeartbeatAt: null }, now)).toBe(true);
+    expect(isPinterestSyncStale({ ...run, runStatus: "success" }, now)).toBe(false);
+  });
+});
+
+describe("formatTimeUntil", () => {
+  it("describes future times and ignores past ones", () => {
+    expect(formatTimeUntil(new Date(now + 20 * 60_000).toISOString(), now)).toBe("in 20 min");
+    expect(formatTimeUntil(new Date(now - 1).toISOString(), now)).toBeNull();
+    expect(formatTimeUntil(null, now)).toBeNull();
   });
 });

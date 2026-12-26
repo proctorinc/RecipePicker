@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState, useEffect, useOptimistic, useRef, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useActionState, useOptimistic, useRef, useTransition } from "react";
 import { Bookmark } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { useActionResult } from "@/components/use-action-result";
 import { toggleSaveForLaterAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 
@@ -23,19 +23,12 @@ export function SaveForLaterButton({
   const [isSaved, setOptimisticSaved] = useOptimistic(initiallySaved);
   const [, startTransition] = useTransition();
   const isTogglingRef = useRef(false);
-  const router = useRouter();
 
-  useEffect(() => {
-    if (state.status === "success") {
-      isTogglingRef.current = false;
-      toast.success(state.message);
-      router.refresh();
-    } else if (state.status === "error") {
-      isTogglingRef.current = false;
-      toast.error(state.message);
-      router.refresh();
-    }
-  }, [router, state]);
+  useActionResult(state, (result) => {
+    isTogglingRef.current = false;
+    if (result.status === "success") toast.success(result.message);
+    else toast.error(result.message);
+  });
 
   function toggle() {
     if (isTogglingRef.current) return;

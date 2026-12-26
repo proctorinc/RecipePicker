@@ -60,4 +60,19 @@ describe("local transactions", () => {
     const rows = await handle.db.query.households.findMany();
     expect(rows.map((row) => row.householdId).sort()).toEqual(["also-kept", "kept"]);
   });
+
+  it("queues overlapping transactions from separate connections", async () => {
+    await applyMigrations(handle);
+    const other = createDatabase(path.join(directory, "test.sqlite"));
+    try {
+      await Promise.all([handle, other].map(({ sqlite }, index) => sqlite.transaction(async (tx) => {
+        await tx.run(insertHousehold(`first-${index}`));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await tx.run(insertHousehold(`second-${index}`));
+      })));
+      expect(await handle.db.query.households.findMany()).toHaveLength(4);
+    } finally {
+      await other.sqlite.close();
+    }
+  });
 });

@@ -10,11 +10,11 @@ import {
   useTransition,
 } from "react";
 import { Bookmark, Check, Hash, Pencil, Plus, X } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { useActionResult } from "@/components/use-action-result";
 import { RecipeDescription } from "@/components/recipe-description";
 import {
   Dialog,
@@ -74,7 +74,6 @@ export function RecipeMetadataEditor({
   content,
   editBanner,
 }: RecipeMetadataEditorProps) {
-  const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
@@ -92,6 +91,8 @@ export function RecipeMetadataEditor({
     saveRecipeMetadataAction,
     initialActionState,
   );
+  const [, startTransition] = useTransition();
+  const submittedRef = useRef({ title, description: description ?? "" });
   const formId = `recipe-metadata-${recipeId}`;
 
   useEffect(() => {
@@ -102,21 +103,18 @@ export function RecipeMetadataEditor({
     setHasContentChanges(false);
   }, [description, title]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      setDisplayTitle(draftTitle.trim());
-      setDisplayDescription(draftDescription.trim());
-      setIsEditing(false);
-      setHasContentChanges(false);
-      toast.success(state.message);
-      router.refresh();
+  useActionResult(state, (result) => {
+    if (result.status !== "success") {
+      toast.error(result.message);
       return;
     }
 
-    if (state.status === "error") {
-      toast.error(state.message);
-    }
-  }, [draftDescription, draftTitle, router, state]);
+    setDisplayTitle(submittedRef.current.title);
+    setDisplayDescription(submittedRef.current.description);
+    setIsEditing(false);
+    setHasContentChanges(false);
+    toast.success(result.message);
+  });
 
   useLayoutEffect(() => {
     if (!isEditing) {
@@ -140,10 +138,15 @@ export function RecipeMetadataEditor({
 
   function save(versionMode: "update" | "new") {
     const form = formRef.current;
-    if (!form || !hasChanges) return;
+    if (!form || !hasChanges || pending) return;
     const formData = new FormData(form);
     formData.set("versionMode", versionMode);
-    formAction(formData);
+    if (!hasContentChanges) {
+      formData.delete("ingredientsJson");
+      formData.delete("stepsJson");
+    }
+    submittedRef.current = { title: draftTitle.trim(), description: draftDescription.trim() };
+    startTransition(() => formAction(formData));
     setSaveChoiceOpen(false);
   }
 
@@ -290,7 +293,6 @@ function RecipeTags({
   initialTags: Array<{ tagId: string; name: string }>;
   availableTags: Array<{ tagId: string; name: string }>;
 }) {
-  const router = useRouter();
   const [tags, setTags] = useState(() => uniqueTagNames(initialTags));
   const [input, setInput] = useState("");
   const [isAdding, setIsAdding] = useState(false);
@@ -313,13 +315,11 @@ function RecipeTags({
     setTags(uniqueTagNames(initialTags));
   }, [initialTags]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      router.refresh();
-      return;
-    }
-    if (state.status === "error") toast.error(state.message);
-  }, [router, state]);
+  useActionResult(state, (result) => {
+    if (result.status === "success") return;
+    setTags(uniqueTagNames(initialTags));
+    toast.error(result.message);
+  });
 
   function save(nextTags: string[]) {
     const formData = new FormData();

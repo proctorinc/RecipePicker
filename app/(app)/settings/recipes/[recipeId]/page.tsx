@@ -3,6 +3,7 @@ import { ArrowUpRight, ExternalLink } from "lucide-react";
 import { notFound } from "next/navigation";
 
 import { ActionForm } from "@/components/action-form";
+import { LocalDateTime } from "@/components/local-date-time";
 import { RecipeSettingsWorkspace } from "@/components/recipe-settings-workspace";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +13,6 @@ import { extractRecipeAction, rerunRecipeAction } from "@/lib/actions/operations
 import { getRecipeOpsDetail } from "@/lib/server/queries";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
 import { isAuthorizationError } from "@/lib/server/errors";
-import { formatDate } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +45,7 @@ export default async function RecipeOpsDetailPage({ params }: { params: Promise<
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline">{detail.boardId}</Badge>
-                {detail.latestFetchAt ? <Badge variant="outline">Last fetch {formatDate(detail.latestFetchAt)}</Badge> : null}
+                {detail.latestFetchAt ? <Badge variant="outline">Last fetch <LocalDateTime value={detail.latestFetchAt} /></Badge> : null}
               </div>
               <div>
                 <CardTitle className="text-2xl">{detail.title}</CardTitle>

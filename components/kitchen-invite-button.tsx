@@ -1,7 +1,6 @@
 "use client";
 
 import { Loader2, Share2 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { toast } from "sonner";
 
@@ -10,7 +9,6 @@ import { createKitchenInviteLinkAction } from "@/lib/actions/operations";
 
 export function KitchenInviteButton({ kitchenName, inviteUrl }: { kitchenName: string; inviteUrl: string | null }) {
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
 
   async function shareInvite(url: string) {
     const shareData = { title: `Join ${kitchenName} on Recipe Picker`, text: `Join ${kitchenName} on Recipe Picker.`, url };
@@ -40,7 +38,6 @@ export function KitchenInviteButton({ kitchenName, inviteUrl }: { kitchenName: s
       }
       const url = `${window.location.origin}/join/${encodeURIComponent(result.data.inviteToken)}`;
       toast.success(result.message);
-      router.refresh();
       await shareInvite(url);
     });
   }

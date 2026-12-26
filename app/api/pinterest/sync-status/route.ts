@@ -13,11 +13,7 @@ export const GET = withRouteLogging(
     const run = syncRunId
       ? await getPinterestSyncRunProgress(syncRunId)
       : await getActivePinterestSyncRunProgress();
-    if (!run) {
-      return NextResponse.json({ error: "Sync run not found." }, { status: 404 });
-    }
-
-    return NextResponse.json({ run });
+    return NextResponse.json({ run: run ?? null });
   },
   {
     onError: (error) => toErrorResponse(error, "Unable to load Pinterest sync progress."),

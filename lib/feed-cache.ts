@@ -1,99 +1,90 @@
 import type { FeedPinsPage } from "@/types/view-models";
 import { appendFeedFilters, type FeedFilters } from "@/lib/feed-filters";
 
-type FeedCacheEntry = {
-  page: FeedPinsPage;
-  scrollY: number;
-};
+type FeedCacheEntry = { page: FeedPinsPage; savedAt: number };
+type RestoredFeed = { page: FeedPinsPage; scrollY: number };
+
+const FEED_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHED_FEEDS = 10;
+const FEED_RESTORE_STORAGE_KEY = "food-picker:feed-restore:v2";
 
 const feedCache = new Map<string, FeedCacheEntry>();
-const FEED_CACHE_STORAGE_PREFIX = "food-picker:feed-cache:v1:";
+const scrollPositions = new Map<string, number>();
 
-export function getFeedCacheKey(query: string, tagId?: string, filters?: FeedFilters) {
+export function getFeedCacheKey({ householdId, query, tagId, filters }: {
+  householdId: string;
+  query: string;
+  tagId?: string;
+  filters: FeedFilters;
+}) {
   const params = new URLSearchParams();
-  appendFeedFilters(params, filters ?? {
-    rating: "all", minRating: null, maxRating: null, calendar: "all", readyOnly: false,
-  });
-  return `${tagId ?? "home"}:${query.trim()}:${params.toString()}`;
-}
-
-export function getCachedFeed(key: string) {
-  const cached = feedCache.get(key);
-  if (cached) {
-    return cached;
-  }
-
-  const persisted = readPersistedFeed(key);
-  if (!persisted) {
-    return undefined;
-  }
-
-  feedCache.set(key, persisted);
-  return persisted;
+  appendFeedFilters(params, filters);
+  return `${householdId}:${tagId ?? "home"}:${query.trim()}:${params.toString()}`;
 }
 
 export function cacheFeedPage(key: string, page: FeedPinsPage) {
-  const cached = feedCache.get(key);
-  const nextEntry = { page, scrollY: cached?.scrollY ?? 0 };
-  feedCache.set(key, nextEntry);
-  persistFeed(key, nextEntry);
+  feedCache.delete(key);
+  feedCache.set(key, { page, savedAt: Date.now() });
+  for (const oldKey of feedCache.keys()) {
+    if (feedCache.size <= MAX_CACHED_FEEDS) break;
+    feedCache.delete(oldKey);
+    scrollPositions.delete(oldKey);
+  }
 }
 
 export function cacheFeedScrollPosition(key: string, scrollY: number) {
-  const cached = feedCache.get(key);
-  if (!cached) return;
-
-  const nextEntry = { ...cached, scrollY };
-  feedCache.set(key, nextEntry);
-  persistFeed(key, nextEntry);
+  scrollPositions.set(key, scrollY);
 }
 
-function readPersistedFeed(key: string): FeedCacheEntry | undefined {
-  if (typeof window === "undefined") {
-    return undefined;
-  }
+/**
+ * Returns what the reader last saw, unless the server has sent newer data
+ * since. Going back reuses the page from the earlier visit, while a new visit,
+ * a reload, or a change to the kitchen's recipes produces a newer one.
+ */
+export function restoreFeed(key: string, serverGeneratedAt: number): RestoredFeed | null {
+  if (feedCache.size === 0) return takePersistedFeed(key);
 
-  try {
-    const value = window.sessionStorage.getItem(`${FEED_CACHE_STORAGE_PREFIX}${key}`);
-    if (!value) {
-      return undefined;
-    }
-
-    const entry = JSON.parse(value) as Partial<FeedCacheEntry>;
-    if (!isFeedCacheEntry(entry)) {
-      window.sessionStorage.removeItem(`${FEED_CACHE_STORAGE_PREFIX}${key}`);
-      return undefined;
-    }
-
-    return entry;
-  } catch {
-    return undefined;
-  }
+  const entry = feedCache.get(key);
+  const isUsable = entry
+    && Date.now() - entry.savedAt < FEED_CACHE_TTL_MS
+    && entry.page.generatedAt >= serverGeneratedAt;
+  return isUsable ? { page: entry.page, scrollY: scrollPositions.get(key) ?? 0 } : null;
 }
 
-function persistFeed(key: string, entry: FeedCacheEntry) {
-  if (typeof window === "undefined") {
-    return;
-  }
+/** Saves the visible feed when the document goes away, for a later browser "back". */
+export function persistFeed(key: string) {
+  const entry = feedCache.get(key);
+  if (!entry) return;
 
   try {
     window.sessionStorage.setItem(
-      `${FEED_CACHE_STORAGE_PREFIX}${key}`,
-      JSON.stringify(entry),
+      FEED_RESTORE_STORAGE_KEY,
+      JSON.stringify({ key, ...entry, scrollY: scrollPositions.get(key) ?? 0 }),
     );
   } catch {
-    // Storage can be unavailable (or full) in private browser contexts. The
-    // in-memory cache still provides the same restoration for this session.
+    // Storage can be unavailable or full. The feed then simply starts at the top.
   }
 }
 
-function isFeedCacheEntry(entry: Partial<FeedCacheEntry>): entry is FeedCacheEntry {
-  return (
-    typeof entry.scrollY === "number" &&
-    typeof entry.page === "object" &&
-    entry.page !== null &&
-    Array.isArray(entry.page.items) &&
-    typeof entry.page.hasMore === "boolean" &&
-    (typeof entry.page.nextCursor === "string" || entry.page.nextCursor === null)
-  );
+function takePersistedFeed(key: string): RestoredFeed | null {
+  try {
+    const value = window.sessionStorage.getItem(FEED_RESTORE_STORAGE_KEY);
+    window.sessionStorage.removeItem(FEED_RESTORE_STORAGE_KEY);
+    const [navigation] = window.performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+    if (!value || navigation?.type !== "back_forward") return null;
+
+    const saved = JSON.parse(value) as Partial<FeedCacheEntry & RestoredFeed & { key: string }>;
+    if (
+      saved.key !== key
+      || typeof saved.savedAt !== "number"
+      || Date.now() - saved.savedAt >= FEED_CACHE_TTL_MS
+      || !saved.page
+      || !Array.isArray(saved.page.items)
+    ) {
+      return null;
+    }
+    return { page: saved.page, scrollY: saved.scrollY ?? 0 };
+  } catch {
+    return null;
+  }
 }

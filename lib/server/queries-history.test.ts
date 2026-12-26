@@ -1,127 +1,66 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const {
-  mockClerkClient,
-  mockListHouseholdMembers,
-  mockOpenDatabase,
-  mockRequireHouseholdContext,
-} = vi.hoisted(() => ({
-  mockClerkClient: vi.fn(),
-  mockListHouseholdMembers: vi.fn(),
-  mockOpenDatabase: vi.fn(),
-  mockRequireHouseholdContext: vi.fn(),
-}));
-
-vi.mock("@clerk/nextjs/server", () => ({
-  clerkClient: mockClerkClient,
-}));
+import { householdRecipeEvents, householdRecipeReviews } from "@/lib/server/db";
+import { getRecipeHistoryPage } from "@/lib/server/queries";
+import { addRecipe, createTestKitchen, openTestDatabase, TEST_CONTEXT, TEST_TIME, type TestKitchen } from "@/lib/server/queries-test-kitchen";
 
 vi.mock("@/lib/server/auth", () => ({
-  listHouseholdMembers: mockListHouseholdMembers,
-  requireHouseholdContext: mockRequireHouseholdContext,
+  listHouseholdMembers: vi.fn().mockResolvedValue([]),
+  requireHouseholdContext: vi.fn(async () => TEST_CONTEXT),
 }));
+vi.mock("@/lib/server/database", () => ({ openDatabase: () => openTestDatabase() }));
 
-vi.mock("@/lib/server/database", () => ({
-  openDatabase: mockOpenDatabase,
-}));
+let kitchen: TestKitchen;
 
-import { getRecipeHistoryPage } from "@/lib/server/queries";
+beforeEach(async () => {
+  kitchen = await createTestKitchen();
+  await addRecipe(kitchen.db, "recipe_b", { title: "Basil Soup" });
+  await addRecipe(kitchen.db, "recipe_a", { title: "Aardvark Pasta" });
+  await addRecipe(kitchen.db, "recipe_gone", { title: "Removed", removedAt: TEST_TIME });
+});
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  mockClerkClient.mockResolvedValue({
-    users: {
-      getUser: vi.fn(),
-    },
-  });
-  mockListHouseholdMembers.mockResolvedValue([]);
-  mockRequireHouseholdContext.mockResolvedValue({
-    householdId: "household_1",
-    householdName: "Kitchen",
-    role: "member",
-    clerkUserId: "user_123",
-  });
+afterEach(async () => {
+  vi.useRealTimers();
+  await kitchen.remove();
 });
 
 describe("getRecipeHistoryPage", () => {
-  it("includes the selected recipe when the recipe query matches a household recipe", async () => {
-    mockOpenDatabase.mockResolvedValue(createDatabaseHandle());
+  it("lists light options with ratings and selects the requested recipe", async () => {
+    await kitchen.db.insert(householdRecipeReviews).values([4, 5].map((ratingValue) => ({
+      householdId: "household_1", recipeId: "recipe_b", ratingValue, createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    })));
 
     const page = await getRecipeHistoryPage("2026-06", "recipe_b");
 
+    expect(page.recipeOptions.map((recipe) => recipe.recipeId)).toEqual(["recipe_a", "recipe_b"]);
     expect(page.selectedRecipe).toEqual({
       recipeId: "recipe_b",
       recipeTitle: "Basil Soup",
-      recipeImageUrl: "https://images.example.com/pin_b-564.jpg",
-      recipePreviewImageUrl: "https://images.example.com/pin_b-236.jpg",
+      recipeImageUrl: "https://images.example.com/recipe_b.jpg",
+      recipePreviewImageUrl: null,
+      dominantColor: null,
+      averageRating: 4.5,
+      reviewCount: 2,
     });
-    expect(page.recipeOptions.map((recipe) => recipe.recipeId)).toEqual([
-      "recipe_a",
-      "recipe_b",
-    ]);
+    expect((await getRecipeHistoryPage("2026-06", "recipe_missing")).selectedRecipe).toBeNull();
   });
 
-  it("falls back to normal history mode when the recipe query is invalid", async () => {
-    mockOpenDatabase.mockResolvedValue(createDatabaseHandle());
+  it("uses the kitchen's time zone for today and the default month", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-01T03:00:00.000Z") });
 
-    const page = await getRecipeHistoryPage("2026-06", "recipe_missing");
+    const page = await getRecipeHistoryPage();
 
-    expect(page.selectedRecipe).toBeNull();
-    expect(page.recipeOptions).toHaveLength(2);
+    expect(page).toMatchObject({ month: "2026-06", today: "2026-06-30" });
+    expect(page.days.filter((day) => day.isToday).map((day) => day.date)).toEqual(["2026-06-30"]);
+  });
+
+  it("shows meals on the neighboring days that fill the calendar grid", async () => {
+    await kitchen.db.insert(householdRecipeEvents).values(["2026-05-31", "2026-06-15", "2026-07-20"].map((date) => ({
+      householdId: "household_1", recipeId: "recipe_a", date, createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    })));
+
+    const page = await getRecipeHistoryPage("2026-06");
+
+    expect(page.days.filter((day) => day.events.length > 0).map((day) => day.date)).toEqual(["2026-05-31", "2026-06-15"]);
   });
 });
-
-function createDatabaseHandle() {
-  return {
-    db: {
-      query: {
-        householdRecipeEvents: {
-          findMany: vi.fn().mockResolvedValue([]),
-        },
-        householdRecipes: {
-          findMany: vi.fn().mockResolvedValue([
-            {
-              recipeId: "recipe_a",
-              title: "Aardvark Pasta",
-              imageUrl: "https://images.example.com/pin_a-564.jpg",
-              pin: {
-                title: "Aardvark Pasta",
-                rawJson: JSON.stringify({
-                  images: {
-                    "564x": {
-                      url: "https://images.example.com/pin_a-564.jpg",
-                    },
-                  },
-                }),
-                mediaJson: null,
-              },
-              recipeInstructions: null,
-              updatedAt: "2026-06-11T10:00:00.000Z",
-            },
-            {
-              recipeId: "recipe_b",
-              title: "Basil Soup",
-              imageUrl: "https://images.example.com/pin_b-564.jpg",
-              pin: {
-                title: "Basil Soup",
-                rawJson: JSON.stringify({
-                  images: {
-                    "564x": {
-                      url: "https://images.example.com/pin_b-564.jpg",
-                    },
-                  },
-                }),
-                mediaJson: null,
-              },
-              recipeInstructions: null,
-              updatedAt: "2026-06-12T10:00:00.000Z",
-            },
-          ]),
-        },
-      },
-    },
-    sqlite: {
-      close: vi.fn().mockResolvedValue(undefined),
-    },
-  };
-}

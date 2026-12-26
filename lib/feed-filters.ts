@@ -72,7 +72,7 @@ export function readFeedFilters(params: Record<string, string | string[] | undef
 }
 
 function readRating(value: string | string[] | undefined) {
-  if (typeof value !== "string" || !/^(0|[1-4](?:\.5)?|5)$/.test(value)) {
+  if (typeof value !== "string" || !/^([0-4](?:\.5)?|5)$/.test(value)) {
     return null;
   }
 

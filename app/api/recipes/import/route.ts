@@ -1,46 +1,40 @@
 import { NextResponse } from "next/server";
 
 import { requireHouseholdContext } from "@/lib/server/auth";
+import { toErrorResponse, withRouteLogging } from "@/lib/server/logger";
 import { extractRecipeWithFallbacks } from "@/lib/server/recipe-parser";
+import { assertPublicUrl } from "@/lib/server/safe-fetch";
 
-export async function POST(request: Request) {
-  let sourceUrl = "";
-  try {
-    const body = await request.json() as { url?: unknown };
-    sourceUrl = typeof body.url === "string" ? body.url.trim() : "";
-    const parsed = new URL(sourceUrl);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error("invalid protocol");
-    }
-  } catch {
+export const POST = withRouteLogging("api.recipes.import", async (request: Request) => {
+  const context = await requireHouseholdContext();
+  const body = await request.json().catch(() => null) as { url?: unknown } | null;
+  const sourceUrl = typeof body?.url === "string" ? body.url.trim() : "";
+  if (!sourceUrl) {
     return NextResponse.json({ message: "Enter a valid recipe URL." }, { status: 400 });
   }
 
-  try {
-    const context = await requireHouseholdContext();
-    const result = await extractRecipeWithFallbacks(sourceUrl, {
-      householdId: context.householdId,
-    });
-    if (!result.recipe) {
-      return NextResponse.json({
-        message: result.failureReason || "We could not find a structured recipe at that URL.",
-      }, { status: 422 });
-    }
-
+  await assertPublicUrl(sourceUrl);
+  const result = await extractRecipeWithFallbacks(sourceUrl, {
+    householdId: context.householdId,
+  });
+  if (!result.recipe) {
     return NextResponse.json({
-      title: result.recipe.title ?? "",
-      description: result.recipe.description ?? "",
-      imageUrl: result.recipe.imageUrl ?? "",
-      sourceUrl: result.recipe.canonicalUrl ?? sourceUrl,
-      yieldText: result.recipe.yieldText ?? "",
-      prepTime: result.recipe.prepTime ?? "",
-      cookTime: result.recipe.cookTime ?? "",
-      totalTime: result.recipe.totalTime ?? "",
-      ingredients: result.recipe.ingredients.map((ingredient) => ingredient.originalText),
-      steps: result.recipe.steps.map((step) => step.text),
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unable to import that recipe.";
-    return NextResponse.json({ message }, { status: 500 });
+      message: result.failureReason || "We could not find a structured recipe at that URL.",
+    }, { status: 422 });
   }
-}
+
+  return NextResponse.json({
+    title: result.recipe.title ?? "",
+    description: result.recipe.description ?? "",
+    imageUrl: result.recipe.imageUrl ?? "",
+    sourceUrl: result.recipe.canonicalUrl ?? sourceUrl,
+    yieldText: result.recipe.yieldText ?? "",
+    prepTime: result.recipe.prepTime ?? "",
+    cookTime: result.recipe.cookTime ?? "",
+    totalTime: result.recipe.totalTime ?? "",
+    ingredients: result.recipe.ingredients.map((ingredient) => ingredient.originalText),
+    steps: result.recipe.steps.map((step) => step.text),
+  });
+}, {
+  onError: (error) => toErrorResponse(error, "Unable to import that recipe."),
+});

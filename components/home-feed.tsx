@@ -1,29 +1,26 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import { FeedLoadError } from "@/components/feed-load-error";
 import {
   FeedCardSkeleton,
   FeedCardsSkeleton,
 } from "@/components/loading-skeletons";
 import { PinCard } from "@/components/pin-card";
 import { Card, CardContent } from "@/components/ui/card";
+import { appendFeedPage, fetchFeedPage } from "@/lib/feed-client";
+import type { FeedFilters } from "@/lib/feed-filters";
 import {
-  appendFeedItems,
   buildFeedColumns,
   buildFeedLoadingSkeletons,
   getFeedColumnCount,
   getFeedPrefetchTriggerIndex,
 } from "@/lib/feed-layout";
-import type { FeedPinCard, FeedPinsPage } from "@/types/view-models";
-import { appendFeedFilters, type FeedFilters } from "@/lib/feed-filters";
-
-const DEFAULT_FEED_PAGE_SIZE = 50;
+import type { FeedPinsPage } from "@/types/view-models";
 
 type HomeFeedProps = {
-  initialItems: FeedPinCard[];
-  initialCursor: string | null;
-  initialHasMore: boolean;
+  page: FeedPinsPage;
   query: string;
   filters: FeedFilters;
   tagId?: string;
@@ -32,159 +29,77 @@ type HomeFeedProps = {
 };
 
 export function HomeFeed({
-  initialItems,
-  initialCursor,
-  initialHasMore,
+  page,
   query,
   filters,
   tagId,
   isSearching = false,
   onPageChange,
 }: HomeFeedProps) {
-  const [columnCount, setColumnCount] = useState(getInitialColumnCount);
-  const [items, setItems] = useState(initialItems);
-  const [columns, setColumns] = useState(() =>
-    buildFeedColumns(initialItems, getInitialColumnCount()),
-  );
-  const [cursor, setCursor] = useState(initialCursor);
-  const [hasMore, setHasMore] = useState(initialHasMore);
+  const { items, hasMore } = page;
+  const columnCount = useSyncExternalStore(subscribeToResize, getColumnCount, getServerColumnCount);
+  const columns = useMemo(() => buildFeedColumns(items, columnCount), [columnCount, items]);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [lastBatchSize, setLastBatchSize] = useState(initialItems.length);
+  const [hasLoadError, setHasLoadError] = useState(false);
+  const [lastBatchSize, setLastBatchSize] = useState(items.length);
   const prefetchSentinelRef = useRef<HTMLDivElement | null>(null);
   const endSentinelRef = useRef<HTMLDivElement | null>(null);
-  const isFetchingRef = useRef(false);
-  const itemsRef = useRef(items);
+  const requestRef = useRef<AbortController | null>(null);
   const loadingSkeletons = buildFeedLoadingSkeletons(columnCount);
 
+  // Once the shown page changes, a pending "load more" belongs to another feed.
   useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
+    return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+      setIsLoadingMore(false);
+      setHasLoadError(false);
+    };
+  }, [isSearching, page]);
 
-  useEffect(() => {
-    function updateColumnCount() {
-      const nextCount = getFeedColumnCount(window.innerWidth);
-      setColumnCount((current) =>
-        current === nextCount ? current : nextCount,
-      );
+  const loadMore = useCallback(async () => {
+    if (requestRef.current || isSearching || !page.hasMore) return;
+
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setIsLoadingMore(true);
+    setHasLoadError(false);
+
+    try {
+      const nextPage = await fetchFeedPage({
+        query,
+        filters,
+        tagId,
+        cursor: page.nextCursor,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setLastBatchSize(nextPage.items.length);
+      onPageChange(appendFeedPage(page, nextPage));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("Unable to load more recipes.", error);
+      setHasLoadError(true);
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setIsLoadingMore(false);
+      }
     }
-
-    updateColumnCount();
-    window.addEventListener("resize", updateColumnCount);
-
-    return () => window.removeEventListener("resize", updateColumnCount);
-  }, []);
+  }, [filters, isSearching, onPageChange, page, query, tagId]);
 
   useEffect(() => {
-    setItems(initialItems);
-    itemsRef.current = initialItems;
-    setColumns(buildFeedColumns(initialItems, columnCount));
-    setCursor(initialCursor);
-    setHasMore(initialHasMore);
-    setIsLoadingMore(false);
-    setLastBatchSize(initialItems.length);
-    isFetchingRef.current = false;
-  }, [filters, initialCursor, initialHasMore, initialItems, query]);
+    if (!hasMore || hasLoadError || isSearching) return;
 
-  useEffect(() => {
-    setColumns(buildFeedColumns(itemsRef.current, columnCount));
-  }, [columnCount]);
-
-  useEffect(() => {
-    if (!hasMore) {
-      return;
-    }
-
-    const sentinels = [
-      prefetchSentinelRef.current,
-      endSentinelRef.current,
-    ].filter((sentinel): sentinel is HTMLDivElement => Boolean(sentinel));
-
-    if (sentinels.length === 0) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const hasIntersectingEntry = entries.some((entry) => entry.isIntersecting);
-        if (!hasIntersectingEntry || isFetchingRef.current || !hasMore) {
-          return;
-        }
-
-        void loadMore();
-      },
-      { rootMargin: "0px" },
-    );
-
-    for (const sentinel of sentinels) {
-      observer.observe(sentinel);
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadMore();
+    });
+    for (const sentinel of [prefetchSentinelRef.current, endSentinelRef.current]) {
+      if (sentinel) observer.observe(sentinel);
     }
 
     return () => observer.disconnect();
-  }, [cursor, filters, hasMore, items, lastBatchSize, query, tagId]);
-
-  async function loadMore() {
-    if (isFetchingRef.current || !hasMore) {
-      return;
-    }
-
-    isFetchingRef.current = true;
-    setIsLoadingMore(true);
-
-    try {
-      const params = new URLSearchParams();
-      if (query.trim()) {
-        params.set("q", query.trim());
-      }
-      if (tagId) {
-        params.set("tagId", tagId);
-      }
-      appendFeedFilters(params, filters);
-      if (cursor) {
-        params.set("cursor", cursor);
-      }
-      params.set("pageSize", String(DEFAULT_FEED_PAGE_SIZE));
-
-      const response = await fetch(`/api/feed?${params.toString()}`, {
-        method: "GET",
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error(`Feed request failed with status ${response.status}`);
-      }
-
-      const page = (await response.json()) as {
-        items: FeedPinCard[];
-        nextCursor: string | null;
-        hasMore: boolean;
-      };
-
-      const appendedItems = page.items.filter(
-        (item) =>
-          !itemsRef.current.some(
-            (existing) => existing.recipeId === item.recipeId,
-          ),
-      );
-      const nextItems = [...itemsRef.current, ...appendedItems];
-
-      itemsRef.current = nextItems;
-      setItems(nextItems);
-      if (appendedItems.length > 0) {
-        setColumns((current) => appendFeedItems(current, appendedItems));
-      }
-      setLastBatchSize(page.items.length);
-      setCursor(page.nextCursor);
-      setHasMore(page.hasMore);
-      onPageChange({
-        items: nextItems,
-        nextCursor: page.nextCursor,
-        hasMore: page.hasMore,
-      });
-    } finally {
-      isFetchingRef.current = false;
-      setIsLoadingMore(false);
-    }
-  }
+  }, [columnCount, hasLoadError, hasMore, isSearching, loadMore]);
 
   if (isSearching) {
     return <FeedCardsSkeleton />;
@@ -227,6 +142,10 @@ export function HomeFeed({
         ))}
       </section>
 
+      {hasLoadError ? (
+        <FeedLoadError message="Couldn't load more recipes." onRetry={() => void loadMore()} />
+      ) : null}
+
       {hasMore ? <div ref={endSentinelRef} className="h-px w-full" /> : null}
 
       {!hasMore ? (
@@ -249,6 +168,15 @@ export function HomeFeed({
   }
 }
 
-function getInitialColumnCount() {
+function subscribeToResize(onResize: () => void) {
+  window.addEventListener("resize", onResize);
+  return () => window.removeEventListener("resize", onResize);
+}
+
+function getColumnCount() {
+  return getFeedColumnCount(window.innerWidth);
+}
+
+function getServerColumnCount() {
   return 2;
 }

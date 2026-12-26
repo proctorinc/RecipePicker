@@ -1,16 +1,10 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useTransition } from "react";
 import { toast } from "sonner";
 
 import { deleteRecipeEventAction } from "@/lib/actions/operations";
-import type { ActionState } from "@/lib/actions/types";
 import { Button } from "@/components/ui/button";
-
-const initialActionState: ActionState = {
-  status: "idle",
-  message: "",
-};
 
 export function HistoryEventDeleteButton({
   eventId,
@@ -19,30 +13,28 @@ export function HistoryEventDeleteButton({
   eventId: string;
   onSuccess?: () => void;
 }) {
-  const [state, formAction] = useActionState(deleteRecipeEventAction, initialActionState);
+  const [isPending, startTransition] = useTransition();
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-      onSuccess?.();
-    } else if (state.status === "error") {
-      toast.error(state.message);
-    }
-  }, [onSuccess, state]);
+  // Awaited here rather than in an effect: a successful delete can unmount this
+  // button before an effect would run.
+  function remove() {
+    if (isPending || !window.confirm("Remove this meal history entry?")) return;
+    const formData = new FormData();
+    formData.set("eventId", eventId);
+    startTransition(async () => {
+      const result = await deleteRecipeEventAction({ status: "idle", message: "" }, formData);
+      if (result.status === "success") {
+        toast.success(result.message);
+        onSuccess?.();
+      } else {
+        toast.error(result.message);
+      }
+    });
+  }
 
   return (
-    <form
-      action={formAction}
-      onSubmit={(event) => {
-        if (!window.confirm("Remove this meal history entry?")) {
-          event.preventDefault();
-        }
-      }}
-    >
-      <input type="hidden" name="eventId" value={eventId} />
-      <Button type="submit" variant="ghost" size="sm">
-        Remove
-      </Button>
-    </form>
+    <Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={remove}>
+      Remove
+    </Button>
   );
 }

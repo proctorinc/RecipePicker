@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthorizationError } from "@/lib/server/errors";
 
@@ -21,10 +21,25 @@ vi.mock("@/lib/server/access", () => ({
 }));
 
 vi.mock("@/lib/server/recipe-picker", () => ({
+  RecipePickerError: class RecipePickerError extends Error {
+    constructor(readonly status: number, message: string) {
+      super(message);
+    }
+  },
   runRecipePicker: mockRunRecipePicker,
 }));
 
 import { POST } from "@/app/api/recipe-picker/route";
+import { RecipePickerError } from "@/lib/server/recipe-picker";
+
+function post(body: object) {
+  return POST(
+    new Request("http://localhost/api/recipe-picker", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Show pasta", currentSetRecipeIds: [], pinnedRecipeIds: [], ...body }),
+    }),
+  );
+}
 
 describe("POST /api/recipe-picker", () => {
   it("returns 403 for authenticated free-tier users", async () => {
@@ -41,7 +56,6 @@ describe("POST /api/recipe-picker", () => {
     const request = new Request("http://localhost/api/recipe-picker", {
       method: "POST",
       body: JSON.stringify({
-        mode: "v1",
         prompt: "Show pasta",
         currentSetRecipeIds: [],
         pinnedRecipeIds: [],
@@ -60,5 +74,27 @@ describe("POST /api/recipe-picker", () => {
       message: "You do not have permission for this action.",
     });
     expect(mockRunRecipePicker).not.toHaveBeenCalled();
+  });
+
+  describe("for premium users", () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
+      mockRequirePremiumSubscription.mockResolvedValue({});
+      mockRequireHouseholdContext.mockResolvedValue({ householdId: "h", clerkUserId: "u" });
+    });
+
+    it("rejects oversized input without running the picker", async () => {
+      expect((await post({ prompt: "x".repeat(501) })).status).toBe(400);
+      expect((await post({ prompt: "  " })).status).toBe(400);
+      expect((await post({ currentSetRecipeIds: Array(21).fill("r") })).status).toBe(400);
+      expect(mockRunRecipePicker).not.toHaveBeenCalled();
+    });
+
+    it("passes through an unknown chat as a 404", async () => {
+      mockRunRecipePicker.mockRejectedValue(new RecipePickerError(404, "That chat no longer exists."));
+      const response = await post({ conversationId: "missing" });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ message: "That chat no longer exists." });
+    });
   });
 });

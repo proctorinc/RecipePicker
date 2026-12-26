@@ -9,7 +9,7 @@ import { getFeedCardAspectClass } from "@/lib/feed-layout";
 import type { FeedPinCard, FeedSearchMatch } from "@/types/view-models";
 
 export const FEED_IMAGE_SIZES =
-  "(max-width: 767px) 50vw, (max-width: 1023px) 33vw, 25vw";
+  "(max-width: 767px) 50vw, (max-width: 1023px) 33vw, 224px";
 
 export function PinCard({
   card,
@@ -27,7 +27,7 @@ export function PinCard({
     >
       <AppTransitionLink
         href={card.destinationHref}
-        prefetch
+        prefetch={false}
         className="block"
         pendingClassName="opacity-85"
       >
@@ -50,9 +50,15 @@ export function PinCard({
       {card.searchMatches.length > 0 ? (
         <div
           className="relative px-2 pt-1.5"
-          onMouseEnter={() => setIsMatchDetailsOpen(true)}
-          onMouseLeave={() => setIsMatchDetailsOpen(false)}
-          onFocus={() => setIsMatchDetailsOpen(true)}
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse") setIsMatchDetailsOpen(true);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "mouse") setIsMatchDetailsOpen(false);
+          }}
+          onFocus={(event) => {
+            if (event.target.matches(":focus-visible")) setIsMatchDetailsOpen(true);
+          }}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) {
               setIsMatchDetailsOpen(false);

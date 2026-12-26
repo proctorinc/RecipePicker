@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getPublicRecipeUrl } from "@/lib/public-recipe-url";
 import {
   getLatestPublicRecipeVersion,
@@ -19,5 +19,5 @@ export default async function PublicRecipePage({
 
   const version = await getLatestPublicRecipeVersion(recipeId);
   if (version) redirect(getPublicRecipeUrl(recipeId, version));
-  redirect("/");
+  notFound();
 }

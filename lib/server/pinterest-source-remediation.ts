@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 
 import { openDatabase } from "@/lib/server/database";
+import { getAffectedRows } from "@/lib/server/pinterest";
 import { normalizeRecipeSourceUrl } from "@/lib/recipe-source-url";
+
+type Database = Awaited<ReturnType<typeof openDatabase>>["db"];
 
 type RecipeRow = {
   recipe_id: string;
@@ -71,7 +74,10 @@ export type PinterestSourceRemediationReport = {
   fingerprint: string;
 };
 
-const DEPENDENT_TABLES = [
+// Children come before the tables they reference, so rows can be deleted in this order.
+const RECIPE_TABLES = [
+  "pinterest_sync_job_seen_recipes",
+  "household_recipe_ingredient_measurements",
   "household_recipe_ingredient_alternatives",
   "household_recipe_ingredients",
   "household_recipe_steps",
@@ -85,10 +91,13 @@ const DEPENDENT_TABLES = [
   "pinterest_sync_recipe_changes",
   "household_recipe_versions",
   "household_recipe_instructions",
+] as const;
+const PIN_TABLES = [
   "household_recipe_extraction_attempts",
   "household_recipe_extractions",
   "household_recipe_sources",
 ] as const;
+const DEPENDENT_TABLES = [...RECIPE_TABLES, ...PIN_TABLES];
 
 function valuesList(values: string[]) {
   return sql.join(values.map((value) => sql`${value}`), sql`, `);
@@ -140,39 +149,16 @@ async function getDependentRowCounts(
   recipeIds: string[],
   pinIds: string[],
 ) {
-  if (recipeIds.length === 0 && pinIds.length === 0) {
-    return Object.fromEntries(DEPENDENT_TABLES.map((table) => [table, 0]));
+  const counts: Record<string, number> = Object.fromEntries(DEPENDENT_TABLES.map((table) => [table, 0]));
+  for (const [tables, column, ids] of [[RECIPE_TABLES, "recipe_id", recipeIds], [PIN_TABLES, "pin_id", pinIds]] as const) {
+    if (ids.length === 0) continue;
+    for (const table of tables) {
+      counts[table] = await countRows(db, sql`
+        SELECT count(*) AS count FROM ${sql.identifier(table)} WHERE ${sql.identifier(column)} IN (${valuesList(ids)})
+      `);
+    }
   }
-
-  const recipes = recipeIds.length ? valuesList(recipeIds) : sql`NULL`;
-  const pins = pinIds.length ? valuesList(pinIds) : sql`NULL`;
-  const [alternatives, ingredients, steps, reviews, events, feedback, extractionFeedback, jobItems, tags, folders, changes, versions, instructions, attempts, extractions, sources] = await Promise.all([
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_ingredient_alternatives WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_ingredients WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_steps WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_reviews WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_events WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_feedback WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_extraction_feedback WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_parse_job_items WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM recipe_tag_memberships WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM recipe_folder_memberships WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM pinterest_sync_recipe_changes WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_versions WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_instructions WHERE recipe_id IN (${recipes})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_extraction_attempts WHERE pin_id IN (${pins})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_extractions WHERE pin_id IN (${pins})`),
-    countRows(db, sql`SELECT count(*) AS count FROM household_recipe_sources WHERE pin_id IN (${pins})`),
-  ]);
-  return Object.fromEntries([
-    ["household_recipe_ingredient_alternatives", alternatives], ["household_recipe_ingredients", ingredients],
-    ["household_recipe_steps", steps], ["household_recipe_reviews", reviews], ["household_recipe_events", events],
-    ["household_recipe_feedback", feedback], ["household_recipe_extraction_feedback", extractionFeedback],
-    ["household_recipe_parse_job_items", jobItems], ["recipe_tag_memberships", tags], ["recipe_folder_memberships", folders],
-    ["pinterest_sync_recipe_changes", changes], ["household_recipe_versions", versions],
-    ["household_recipe_instructions", instructions], ["household_recipe_extraction_attempts", attempts],
-    ["household_recipe_extractions", extractions], ["household_recipe_sources", sources],
-  ]);
+  return counts;
 }
 
 export async function planPinterestSourceRemediation(sqlitePath?: string): Promise<PinterestSourceRemediationReport> {
@@ -266,92 +252,25 @@ export async function planPinterestSourceRemediation(sqlitePath?: string): Promi
   }
 }
 
-async function run(db: { run: (query: ReturnType<typeof sql>) => unknown }, query: ReturnType<typeof sql>) {
-  await db.run(query);
-}
-
-async function deleteDuplicateData(
-  db: { run: (query: ReturnType<typeof sql>) => unknown },
-  recipeIds: string[],
-  pinIds: string[],
-) {
+async function deleteDuplicateData(db: Database, recipeIds: string[], pinIds: string[]) {
   if (recipeIds.length) {
     const recipes = valuesList(recipeIds);
-    await run(db, sql`DELETE FROM household_recipe_ingredient_alternatives WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_ingredients WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_steps WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_reviews WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_events WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_feedback WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_extraction_feedback WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_parse_job_items WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM recipe_tag_memberships WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM recipe_folder_memberships WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM pinterest_sync_recipe_changes WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_versions WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipe_instructions WHERE recipe_id IN (${recipes})`);
-    await run(db, sql`DELETE FROM household_recipes WHERE recipe_id IN (${recipes})`);
+    for (const table of RECIPE_TABLES) {
+      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE recipe_id IN (${recipes})`);
+    }
+    await db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${recipes})`);
   }
   if (pinIds.length) {
     const pins = valuesList(pinIds);
-    const extractionIds = await (db as unknown as { all: <T>(query: ReturnType<typeof sql>) => Promise<T[]> }).all<{ extraction_id: string }>(
-      sql`SELECT extraction_id FROM household_recipe_extractions WHERE pin_id IN (${pins})`,
-    );
-    const sourceIds = await (db as unknown as { all: <T>(query: ReturnType<typeof sql>) => Promise<T[]> }).all<{ source_id: string }>(
-      sql`SELECT source_id FROM household_recipe_sources WHERE pin_id IN (${pins})`,
-    );
-    if (extractionIds.length) {
-      const extractions = valuesList(extractionIds.map((row) => row.extraction_id));
-      await run(db, sql`DELETE FROM household_recipe_extraction_feedback WHERE extraction_id IN (${extractions})`);
-      await run(db, sql`DELETE FROM household_recipe_parse_job_items WHERE last_extraction_id IN (${extractions})`);
+    const extractions = sql`SELECT extraction_id FROM household_recipe_extractions WHERE pin_id IN (${pins})`;
+    const sources = sql`SELECT source_id FROM household_recipe_sources WHERE pin_id IN (${pins})`;
+    await db.run(sql`DELETE FROM household_recipe_extraction_feedback WHERE extraction_id IN (${extractions})`);
+    await db.run(sql`DELETE FROM household_recipe_parse_job_items WHERE last_extraction_id IN (${extractions})`);
+    await db.run(sql`DELETE FROM household_recipe_extraction_attempts WHERE extraction_id IN (${extractions}) OR source_id IN (${sources})`);
+    for (const table of PIN_TABLES) {
+      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE pin_id IN (${pins})`);
     }
-    if (sourceIds.length) {
-      const sources = valuesList(sourceIds.map((row) => row.source_id));
-      await run(db, sql`DELETE FROM household_recipe_extraction_attempts WHERE source_id IN (${sources})`);
-    }
-    await run(db, sql`DELETE FROM household_recipe_extraction_attempts WHERE pin_id IN (${pins})`);
-    await run(db, sql`DELETE FROM household_recipe_extractions WHERE pin_id IN (${pins})`);
-    await run(db, sql`DELETE FROM household_recipe_sources WHERE pin_id IN (${pins})`);
-    await run(db, sql`DELETE FROM household_pins WHERE pin_id IN (${pins})`);
-  }
-}
-
-function deleteDuplicateDataSync(
-  db: { run: (query: ReturnType<typeof sql>) => unknown; all: <T>(query: ReturnType<typeof sql>) => T[] },
-  recipeIds: string[],
-  pinIds: string[],
-) {
-  if (recipeIds.length) {
-    const recipes = valuesList(recipeIds);
-    db.run(sql`DELETE FROM household_recipe_ingredient_alternatives WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_ingredients WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_steps WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_reviews WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_events WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_feedback WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_extraction_feedback WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_parse_job_items WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM recipe_tag_memberships WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM recipe_folder_memberships WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM pinterest_sync_recipe_changes WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_versions WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipe_instructions WHERE recipe_id IN (${recipes})`);
-    db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${recipes})`);
-  }
-  if (pinIds.length) {
-    const pins = valuesList(pinIds);
-    const extractionIds = db.all<{ extraction_id: string }>(sql`SELECT extraction_id FROM household_recipe_extractions WHERE pin_id IN (${pins})`);
-    const sourceIds = db.all<{ source_id: string }>(sql`SELECT source_id FROM household_recipe_sources WHERE pin_id IN (${pins})`);
-    if (extractionIds.length) {
-      const extractions = valuesList(extractionIds.map((row) => row.extraction_id));
-      db.run(sql`DELETE FROM household_recipe_extraction_feedback WHERE extraction_id IN (${extractions})`);
-      db.run(sql`DELETE FROM household_recipe_parse_job_items WHERE last_extraction_id IN (${extractions})`);
-    }
-    if (sourceIds.length) db.run(sql`DELETE FROM household_recipe_extraction_attempts WHERE source_id IN (${valuesList(sourceIds.map((row) => row.source_id))})`);
-    db.run(sql`DELETE FROM household_recipe_extraction_attempts WHERE pin_id IN (${pins})`);
-    db.run(sql`DELETE FROM household_recipe_extractions WHERE pin_id IN (${pins})`);
-    db.run(sql`DELETE FROM household_recipe_sources WHERE pin_id IN (${pins})`);
-    db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${pins})`);
+    await db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${pins})`);
   }
 }
 
@@ -364,47 +283,34 @@ export async function applyPinterestSourceRemediation(args: {
     throw new Error("The reviewed report no longer matches the database. Run a new dry run and review it before applying cleanup.");
   }
   const applicableGroups = current.groups.filter((group) => !group.blockedReason);
-  const { db, sqlite, driver } = await openDatabase(args.sqlitePath);
+  const { sqlite } = await openDatabase(args.sqlitePath);
+  let backfilledPins = 0;
   try {
-    if (driver === "sqlite") {
-      const sqliteDb = db as unknown as {
-        transaction: (callback: (transaction: {
-          run: (query: ReturnType<typeof sql>) => unknown;
-          all: <T>(query: ReturnType<typeof sql>) => T[];
-        }) => void) => void;
-      };
-      sqliteDb.transaction((tx) => {
-        tx.run(sql`PRAGMA defer_foreign_keys = ON`);
-        for (const group of applicableGroups) {
-          deleteDuplicateDataSync(tx, group.duplicateRecipeIds, group.duplicatePinIds);
-        }
-        for (const backfill of current.sourceUrlKeyBackfills) {
-          tx.run(sql`UPDATE household_pins SET source_url_key = ${backfill.sourceUrlKey} WHERE pin_id = ${backfill.pinId}`);
-        }
-      });
-      return {
-        appliedGroups: applicableGroups.length,
-        skippedBlockedGroups: current.blockingGroups.length,
-        backfilledPins: current.sourceUrlKeyBackfills.length,
-        fingerprint: current.fingerprint,
-      };
-    }
-    const transactionDb = db as unknown as {
-      transaction: (callback: (transaction: typeof db) => Promise<void>) => Promise<void>;
-    };
-    await transactionDb.transaction(async (tx) => {
+    await sqlite.transaction(async (transaction) => {
+      const tx = transaction as unknown as Database;
       await tx.run(sql`PRAGMA defer_foreign_keys = ON`);
       for (const group of applicableGroups) {
         await deleteDuplicateData(tx, group.duplicateRecipeIds, group.duplicatePinIds);
       }
+      // Free every key that changes before assigning any, and never take one another pin still owns.
       for (const backfill of current.sourceUrlKeyBackfills) {
-        await tx.run(sql`UPDATE household_pins SET source_url_key = ${backfill.sourceUrlKey} WHERE pin_id = ${backfill.pinId}`);
+        await tx.run(sql`UPDATE household_pins SET source_url_key = NULL WHERE pin_id = ${backfill.pinId}`);
+      }
+      for (const backfill of current.sourceUrlKeyBackfills) {
+        const result = await tx.run(sql`
+          UPDATE household_pins SET source_url_key = ${backfill.sourceUrlKey}
+          WHERE pin_id = ${backfill.pinId} AND NOT EXISTS (
+            SELECT 1 FROM household_pins AS other
+            WHERE other.household_id = household_pins.household_id AND other.source_url_key = ${backfill.sourceUrlKey}
+          )
+        `);
+        backfilledPins += getAffectedRows(result);
       }
     });
     return {
       appliedGroups: applicableGroups.length,
       skippedBlockedGroups: current.blockingGroups.length,
-      backfilledPins: current.sourceUrlKeyBackfills.length,
+      backfilledPins,
       fingerprint: current.fingerprint,
     };
   } finally {

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -18,14 +18,13 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { cn, formatRatingValue } from "@/lib/utils";
-import type {
-  RecipePickerCard,
-  RecipePickerChatMessage,
-  RecipePickerConversationSummary,
-  RecipePickerMessageSegment,
-  RecipePickerMode,
-  RecipePickerRequest,
-  RecipePickerResponse,
+import {
+  RECIPE_PICKER_PROMPT_MAX_LENGTH,
+  type RecipePickerCard,
+  type RecipePickerChatMessage,
+  type RecipePickerMessageSegment,
+  type RecipePickerRequest,
+  type RecipePickerResponse,
 } from "@/types/recipe-picker";
 
 type RecipePickerProps = {
@@ -41,7 +40,6 @@ const promptExamples = [
 export function RecipePicker({ initialState }: RecipePickerProps) {
   const [prompt, setPrompt] = useState("");
   const [picker, setPicker] = useState(initialState);
-  const [mode] = useState<RecipePickerMode>("v1");
   const [selectedAssistantMessageId, setSelectedAssistantMessageId] = useState(
     initialState.activeMessageId,
   );
@@ -53,26 +51,19 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
   >(initialState.pinnedRecipeIds);
   const [activeIndex, setActiveIndex] = useState(initialState.activeIndex);
   const [message, setMessage] = useState("");
-  const [isPending, startTransition] = useTransition();
+  const [retry, setRetry] = useState<(() => void) | null>(null);
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  const [isPending, setIsPending] = useState(false);
+  const requestIdRef = useRef(0);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const activeIndexRef = useRef(initialState.activeIndex);
 
   const messages = picker.messages;
   const threadSummaries = picker.threadSummaries;
   const activeRecipe = visibleRecipes[activeIndex] ?? null;
-  const selectedAssistantMessage = useMemo(
-    () =>
-      messages.find(
-        (entry) =>
-          entry.messageId === selectedAssistantMessageId &&
-          entry.role === "assistant",
-      ) ?? null,
-    [messages, selectedAssistantMessageId],
-  );
-
-  useEffect(() => {
-    activeIndexRef.current = activeIndex;
-  }, [activeIndex]);
+  const visibleRecipeKey = visibleRecipes
+    .map((recipe) => recipe.recipeId)
+    .join("|");
 
   useEffect(() => {
     const scroller = carouselRef.current;
@@ -80,23 +71,16 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       return;
     }
 
+    const cardCount = scroller.querySelectorAll("[data-recipe-card]").length;
+
     function updateActiveSlide() {
-      if (!scroller) {
+      const stride = scroller ? resolveCardStride(scroller) : null;
+      if (!scroller || !stride) {
         return;
       }
 
-      const firstCard =
-        scroller.querySelector<HTMLElement>("[data-recipe-card]");
-      if (!firstCard) {
-        return;
-      }
-
-      const stride = firstCard.offsetWidth + resolveScrollerGap(scroller);
       const nextIndex = Math.round(scroller.scrollLeft / stride);
-      const boundedIndex = Math.max(
-        0,
-        Math.min(visibleRecipes.length - 1, nextIndex),
-      );
+      const boundedIndex = Math.max(0, Math.min(cardCount - 1, nextIndex));
 
       if (boundedIndex !== activeIndexRef.current) {
         activeIndexRef.current = boundedIndex;
@@ -104,51 +88,87 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       }
     }
 
-    updateActiveSlide();
+    scroller.scrollTo({
+      left: activeIndexRef.current * (resolveCardStride(scroller) ?? 0),
+      behavior: "instant",
+    });
     scroller.addEventListener("scroll", updateActiveSlide, { passive: true });
 
     return () => {
       scroller.removeEventListener("scroll", updateActiveSlide);
     };
-  }, [visibleRecipes.length]);
+  }, [visibleRecipeKey, selectedAssistantMessageId]);
 
-  function hydrateFromAssistantMessage(
-    nextPicker: RecipePickerResponse,
-    assistantMessageId: string | null,
+  function showRecipes(
+    recipes: RecipePickerCard[],
+    pinnedRecipeIds: string[],
+    index: number,
   ) {
-    const nextAssistant =
-      nextPicker.messages.find(
-        (entry) =>
-          entry.messageId === assistantMessageId && entry.role === "assistant",
-      ) ??
-      [...nextPicker.messages]
-        .reverse()
-        .find((entry) => entry.role === "assistant") ??
-      null;
-    const nextRecipes = nextAssistant?.recipeSnapshot ?? nextPicker.recipes;
-    const nextPinnedRecipeIds =
-      nextAssistant?.pinnedRecipeIds ?? nextPicker.pinnedRecipeIds;
-    const nextIndex = resolveActiveIndex(
-      nextRecipes,
-      nextAssistant?.activeRecipeId ?? null,
+    setVisibleRecipes(recipes);
+    setVisiblePinnedRecipeIds(pinnedRecipeIds);
+    setActiveIndex(index);
+    activeIndexRef.current = index;
+  }
+
+  function showPicker(nextPicker: RecipePickerResponse) {
+    setPicker(nextPicker);
+    setSelectedAssistantMessageId(nextPicker.activeMessageId);
+    showRecipes(
+      nextPicker.recipes,
+      nextPicker.pinnedRecipeIds,
       nextPicker.activeIndex,
     );
-
-    setPicker(nextPicker);
-    setSelectedAssistantMessageId(nextAssistant?.messageId ?? null);
-    setVisibleRecipes(nextRecipes);
-    setVisiblePinnedRecipeIds(nextPinnedRecipeIds);
-    setActiveIndex(nextIndex);
-    activeIndexRef.current = nextIndex;
   }
 
-  async function submitPrompt(event?: React.FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
-    await submitSpecificPrompt(prompt);
+  /** Only the latest request may change the page, so a slow reply cannot replace a chat opened since. */
+  async function requestPicker(
+    url: string,
+    init: RequestInit | undefined,
+    onFailure: (message: string) => void,
+    fallbackMessage: string,
+  ) {
+    const requestId = ++requestIdRef.current;
+    setIsPending(true);
+    setMessage("");
+    setRetry(null);
+
+    try {
+      const response = await fetch(url, init);
+      const body = (await response.json().catch(() => null)) as
+        | (RecipePickerResponse & { message?: string })
+        | null;
+      if (requestId !== requestIdRef.current) {
+        return;
+      }
+      if (response.ok && body) {
+        showPicker(body);
+      } else {
+        const isExplained = response.status === 404 || response.status === 429;
+        onFailure((isExplained && body?.message) || fallbackMessage);
+      }
+    } catch {
+      if (requestId === requestIdRef.current) {
+        onFailure("The connection was lost. Check your network and try again.");
+      }
+    } finally {
+      if (requestId === requestIdRef.current) {
+        setIsPending(false);
+        setPendingPrompt(null);
+      }
+    }
   }
 
-  async function submitSpecificPrompt(nextPromptValue: string) {
+  function submitPrompt(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    submitSpecificPrompt(prompt);
+  }
+
+  function submitSpecificPrompt(nextPromptValue: string) {
     const trimmedPrompt = nextPromptValue.trim();
+
+    if (isPending) {
+      return;
+    }
 
     if (picker.requiresAiSetup) {
       setMessage(
@@ -163,7 +183,6 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
     }
 
     const payload: RecipePickerRequest = {
-      mode,
       prompt: trimmedPrompt,
       conversationId: picker.conversationId,
       currentSetRecipeIds: visibleRecipes.map((recipe) => recipe.recipeId),
@@ -171,26 +190,30 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       activeRecipeId: activeRecipe?.recipeId ?? null,
     };
 
-    startTransition(async () => {
-      setMessage("");
+    sendPrompt(payload);
+  }
 
-      const response = await fetch("/api/recipe-picker", {
+  function sendPrompt(payload: RecipePickerRequest) {
+    setPrompt((current) =>
+      current.trim() === payload.prompt ? "" : current,
+    );
+    setPendingPrompt(payload.prompt);
+    void requestPicker(
+      "/api/recipe-picker",
+      {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        setMessage("Unable to update the recipe picker right now.");
-        return;
-      }
-
-      const nextPicker = (await response.json()) as RecipePickerResponse;
-      hydrateFromAssistantMessage(nextPicker, nextPicker.activeMessageId);
-      setPrompt("");
-    });
+      },
+      (failure) => {
+        setPrompt((current) => current || payload.prompt);
+        setMessage(failure);
+        setRetry(() => () => sendPrompt(payload));
+      },
+      "Unable to update the recipe picker right now.",
+    );
   }
 
   function togglePin(recipeId: string) {
@@ -227,12 +250,11 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       return;
     }
 
-    const firstCard = scroller.querySelector<HTMLElement>("[data-recipe-card]");
-    if (!firstCard) {
+    const stride = resolveCardStride(scroller);
+    if (!stride) {
       return;
     }
 
-    const stride = firstCard.offsetWidth + resolveScrollerGap(scroller);
     scroller.scrollTo({
       left: index * stride,
       behavior: "smooth",
@@ -244,49 +266,48 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       return;
     }
 
+    const recipes = entry.recipeSnapshot ?? [];
     setSelectedAssistantMessageId(entry.messageId);
-    setVisibleRecipes(entry.recipeSnapshot ?? []);
-    setVisiblePinnedRecipeIds(entry.pinnedRecipeIds);
-    const nextIndex = resolveActiveIndex(
-      entry.recipeSnapshot ?? [],
-      entry.activeRecipeId,
-      0,
+    showRecipes(
+      recipes,
+      entry.pinnedRecipeIds,
+      Math.max(
+        0,
+        recipes.findIndex((recipe) => recipe.recipeId === entry.activeRecipeId),
+      ),
     );
-    setActiveIndex(nextIndex);
-    activeIndexRef.current = nextIndex;
     setMessage("");
+    setRetry(null);
   }
 
   function loadConversation(conversationId: string) {
-    startTransition(async () => {
-      setMessage("");
-      const response = await fetch(
-        `/api/recipe-picker/conversations/${conversationId}`,
-      );
-      if (!response.ok) {
-        setMessage("Unable to load that conversation right now.");
-        return;
-      }
-
-      const nextPicker = (await response.json()) as RecipePickerResponse;
-      hydrateFromAssistantMessage(nextPicker, nextPicker.activeMessageId);
-    });
+    setPendingPrompt(null);
+    void requestPicker(
+      `/api/recipe-picker/conversations/${conversationId}`,
+      undefined,
+      (failure) => {
+        setMessage(failure);
+        setRetry(() => () => loadConversation(conversationId));
+      },
+      "Unable to load that conversation right now.",
+    );
   }
 
-  function createConversation() {
-    startTransition(async () => {
-      setMessage("");
-      const response = await fetch("/api/recipe-picker/conversations", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        setMessage("Unable to start a new chat right now.");
-        return;
-      }
-
-      const nextPicker = (await response.json()) as RecipePickerResponse;
-      hydrateFromAssistantMessage(nextPicker, nextPicker.activeMessageId);
-      setPrompt("");
+  function startConversation() {
+    requestIdRef.current += 1;
+    setIsPending(false);
+    setPendingPrompt(null);
+    setPrompt("");
+    setMessage("");
+    setRetry(null);
+    showPicker({
+      ...picker,
+      conversationId: null,
+      activeMessageId: null,
+      recipes: [],
+      pinnedRecipeIds: [],
+      activeIndex: 0,
+      messages: [],
     });
   }
 
@@ -295,15 +316,10 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
       <aside className="space-y-3 lg:sticky lg:top-20 lg:h-[calc(100vh-6rem)] lg:overflow-y-auto">
         <Button
           type="button"
-          onClick={createConversation}
+          onClick={startConversation}
           className="w-full justify-start bg-stone-950 text-white hover:bg-stone-900"
-          disabled={isPending}
         >
-          {isPending ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <MessageSquarePlus className="h-4 w-4" />
-          )}
+          <MessageSquarePlus className="h-4 w-4" />
           New chat
         </Button>
 
@@ -338,6 +354,9 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
           className="relative"
           tabIndex={0}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) {
+              return;
+            }
             if (event.key === "ArrowLeft") {
               move(-1);
             }
@@ -356,6 +375,7 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
               <Button
                 type="button"
                 variant="outline"
+                aria-label="Previous recipe"
                 onClick={() => move(-1)}
                 disabled={visibleRecipes.length < 2}
               >
@@ -364,6 +384,7 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
               <Button
                 type="button"
                 variant="outline"
+                aria-label="Next recipe"
                 onClick={() => move(1)}
                 disabled={visibleRecipes.length < 2}
               >
@@ -388,17 +409,16 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                     absOffset === 0 ? 0 : Math.min(18, absOffset * 8);
 
                   return (
-                    <button
+                    <article
                       key={recipe.recipeId}
                       data-recipe-card
-                      type="button"
                       className="h-[25rem] w-[84%] max-w-[28rem] min-w-[18rem] shrink-0 snap-start text-left transition duration-300 ease-out sm:w-[72%] md:w-[28rem]"
                       style={{
                         transform: `translateY(${translateY}px) rotateY(${rotateY}deg) scale(${scale})`,
                         zIndex: Math.max(1, 30 - absOffset),
                       }}
                       onClick={() => scrollToCard(index)}
-                      aria-pressed={index === activeIndex}
+                      aria-current={index === activeIndex}
                     >
                       <Card
                         className={cn(
@@ -507,7 +527,7 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                           </div>
                         </div>
                       </Card>
-                    </button>
+                    </article>
                   );
                 })}
               </div>
@@ -538,7 +558,7 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
         </section>
 
         <section className="mx-auto max-w-4xl space-y-4">
-          {messages.length === 0 ? (
+          {messages.length === 0 && !pendingPrompt ? (
             <div className="rounded-[28px] border border-white/70 bg-white/75 px-6 py-12 text-center text-sm text-muted-foreground shadow-sm">
               This chat is empty. Start with a prompt and the AI will save the
               conversation here.
@@ -567,7 +587,10 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                       onKeyDown={
                         isAssistant
                           ? (event) => {
-                              if (event.key === "Enter" || event.key === " ") {
+                              if (
+                                event.target === event.currentTarget &&
+                                (event.key === "Enter" || event.key === " ")
+                              ) {
                                 event.preventDefault();
                                 selectAssistantMessage(entry);
                               }
@@ -624,25 +647,6 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                                 ) : null,
                               )}
                             </div>
-                            {/*<div className="flex flex-wrap gap-x-3 gap-y-2">
-                              {entry.recipeSnapshot.map((recipe) => (
-                                <span
-                                  key={recipe.recipeId}
-                                  className="inline-flex items-center gap-2"
-                                >
-                                  <Link
-                                    href={`/recipe/${recipe.recipeId}`}
-                                    onClick={(event) => event.stopPropagation()}
-                                    className="underline decoration-stone-300 underline-offset-4 hover:text-stone-900"
-                                  >
-                                    {recipe.title}
-                                  </Link>
-                                  {recipe.siteName ? (
-                                    <span>{recipe.siteName}</span>
-                                  ) : null}
-                                </span>
-                              ))}
-                            </div>*/}
                           </div>
                         ) : null}
 
@@ -660,8 +664,7 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                                 disabled={isPending}
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  setPrompt(suggestion);
-                                  void submitSpecificPrompt(suggestion);
+                                  submitSpecificPrompt(suggestion);
                                 }}
                               >
                                 {suggestion}
@@ -674,6 +677,13 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                   </div>
                 );
               })}
+              {pendingPrompt ? (
+                <div className="flex justify-end" aria-live="polite">
+                  <div className="max-w-[92%] rounded-[28px] border border-stone-950 bg-stone-950 px-4 py-3 text-left text-sm leading-6 text-white shadow-sm">
+                    {pendingPrompt}
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </section>
@@ -686,6 +696,8 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
                 placeholder="Ask for a vibe, ingredient, or follow-up"
+                aria-label="Ask for a recipe"
+                maxLength={RECIPE_PICKER_PROMPT_MAX_LENGTH}
                 className="h-14 border-white/80 bg-white/92 pl-11 pr-32 text-base shadow-[0_18px_40px_rgba(54,40,25,0.12)] backdrop-blur"
               />
               <Button
@@ -733,8 +745,22 @@ export function RecipePicker({ initialState }: RecipePickerProps) {
               </div>
             ) : null}
             {message ? (
-              <div className="mt-3 rounded-[22px] border border-white/80 bg-white/85 px-4 py-3 text-sm text-stone-700 shadow-sm">
-                {message}
+              <div
+                role="status"
+                className="mt-3 flex items-center justify-between gap-3 rounded-[22px] border border-white/80 bg-white/85 px-4 py-3 text-sm text-stone-700 shadow-sm"
+              >
+                <p>{message}</p>
+                {retry ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={retry}
+                    disabled={isPending}
+                  >
+                    Retry
+                  </Button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -775,28 +801,13 @@ function MessageSegments({
   );
 }
 
-function resolveActiveIndex(
-  recipes: RecipePickerCard[],
-  activeRecipeId: string | null,
-  fallbackIndex: number,
-) {
-  if (!activeRecipeId) {
-    return Math.min(fallbackIndex, Math.max(0, recipes.length - 1));
+function resolveCardStride(scroller: HTMLDivElement) {
+  const firstCard = scroller.querySelector<HTMLElement>("[data-recipe-card]");
+  if (!firstCard) {
+    return null;
   }
 
-  const index = recipes.findIndex(
-    (recipe) => recipe.recipeId === activeRecipeId,
-  );
-  if (index >= 0) {
-    return index;
-  }
-
-  return Math.min(fallbackIndex, Math.max(0, recipes.length - 1));
-}
-
-function resolveScrollerGap(scroller: HTMLDivElement) {
   const styles = window.getComputedStyle(scroller);
-  const gapValue = styles.columnGap || styles.gap || "0";
-  const parsed = Number.parseFloat(gapValue);
-  return Number.isFinite(parsed) ? parsed : 0;
+  const gap = Number.parseFloat(styles.columnGap || styles.gap || "0");
+  return firstCard.offsetWidth + (Number.isFinite(gap) ? gap : 0);
 }

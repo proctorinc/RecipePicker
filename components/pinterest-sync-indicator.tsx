@@ -1,20 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 
 import {
-  getPinterestSyncProgressDisplay,
-  type PinterestSyncProgressRun,
-} from "@/lib/pinterest-sync-progress";
-
-type SyncRun = PinterestSyncProgressRun & {
-  syncRunId: string;
-  completedAt: string | null;
-  pinCount: number;
-  message: string | null;
-};
+  claimPinterestSyncRefresh,
+  followPinterestSync,
+  onPinterestSyncAnnounced,
+  type PinterestSyncStatusRun as SyncRun,
+} from "@/lib/pinterest-sync-poller";
+import { getPinterestSyncProgressDisplay } from "@/lib/pinterest-sync-progress";
 
 export function PinterestSyncIndicator({ initialRun }: { initialRun: SyncRun | null }) {
+  const router = useRouter();
   const [run, setRun] = useState<SyncRun | null>(initialRun);
   const [tooltipOpen, setTooltipOpen] = useState(false);
 
@@ -34,26 +32,16 @@ export function PinterestSyncIndicator({ initialRun }: { initialRun: SyncRun | n
     };
   }, [run?.status]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const refresh = async () => {
-      try {
-        const response = await fetch("/api/pinterest/sync-status", { cache: "no-store" });
-        if (!cancelled) {
-          setRun(response.ok ? (await response.json() as { run: SyncRun }).run : null);
-        }
-      } catch {
-        // Keep the last known progress visible through a transient network error.
-      }
-    };
+  useEffect(() => onPinterestSyncAnnounced(setRun), []);
 
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), run ? 3_000 : 10_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [run?.syncRunId]);
+  const activeRunId = run?.status === "running" ? run.syncRunId : null;
+  useEffect(() => {
+    if (!activeRunId) return;
+    return followPinterestSync(activeRunId, (nextRun) => {
+      setRun(nextRun);
+      if (nextRun?.status !== "running" && claimPinterestSyncRefresh(activeRunId)) router.refresh();
+    });
+  }, [activeRunId, router]);
 
   if (!run || run.status !== "running") return null;
 

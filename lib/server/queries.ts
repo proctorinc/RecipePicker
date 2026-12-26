@@ -1,59 +1,55 @@
-import { auth, clerkClient } from "@clerk/nextjs/server";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { cache } from "react";
 
-import { getCurrentUserAccess, resolveFeedCardHref } from "@/lib/server/access";
+import { auth } from "@clerk/nextjs/server";
+import { and, asc, count, eq, gte, inArray, isNotNull, isNull, lte, sql, sum, type SQL } from "drizzle-orm";
+
 import {
   listHouseholdMembers,
   requireHouseholdContext,
 } from "@/lib/server/auth";
+import { getClerkUsersByIds } from "@/lib/server/clerk-users";
 import { openDatabase } from "@/lib/server/database";
 import {
-  boardSyncSubscriptions,
   householdBoards,
-  householdAlwaysHaveIngredients,
   householdCanonicalIngredients,
   householdIngredientAliases,
-  householdInvites,
   householdPins,
-  householdRecipeParseJobItems,
-  householdRecipeParseJobs,
-  householdRecipeIngredients,
   householdRecipeEvents,
+  householdRecipeExtractions,
+  householdRecipeIngredientMeasurements,
+  householdRecipeIngredients,
   householdRecipeInstructions,
+  householdRecipeParseJobItems,
   householdRecipeReviews,
-  householdRecipeVersions,
+  householdRecipes,
+  householdRecipeSteps,
   pinterestSyncRecipeChanges,
-  pinterestSyncRuns,
-  pinterestSyncJobs,
-  householdShoppingCarts,
-  householdShoppingCartItemStates,
-  pinterestAccounts,
-  recipeFolderMemberships,
-  recipeFolders,
-  recipeTags,
+  recipeTagMemberships,
 } from "@/lib/server/db";
 import {
-  getCanonicalIngredientOptionsForHousehold,
   normalizeIngredientKey,
   resolveIngredientSearchQuery,
 } from "@/lib/server/ingredient-normalization";
-import { getPinImageSources, getPinImageUrl } from "@/lib/server/media";
-import { listRemotePinterestBoards } from "@/lib/server/pinterest";
-import { buildShoppingCartItems } from "@/lib/shopping-cart";
+import { getPinImageSources } from "@/lib/server/media";
+import { listRemotePinterestBoards, parsePinterestScopes } from "@/lib/server/pinterest";
+import { isPinterestSyncStale } from "@/lib/pinterest-sync-progress";
+import { buildShoppingCartItems, findSavedCartItemState } from "@/lib/shopping-cart";
 import { summarizeRecipeOps } from "@/lib/server/recipe-ops-summary";
 import { derivePinStatus } from "@/lib/server/status";
 import { resolveRecipeImageSources } from "@/lib/recipe-image-sources";
 import { ensureSavedForLaterTag } from "@/lib/server/save-for-later";
+import {
+  LEGACY_SAVE_FOR_LATER_TAG_NORMALIZED_NAME,
+  SAVE_FOR_LATER_TAG_NAME,
+  SAVE_FOR_LATER_TAG_NORMALIZED_NAME,
+} from "@/lib/recipe-tags";
 import { defaultFeedFilters, hasActiveFeedFilters, type FeedFilters } from "@/lib/feed-filters";
 import {
   buildCalendarDays,
   expandDayRange,
-  formatDay,
   formatMonthLabel,
   getTodayDayString,
-  getTodayMonthString,
   isValidMonthString,
-  isValidDayString,
   parseJsonArray,
   parseJsonRecord,
   shiftMonth,
@@ -67,12 +63,10 @@ import type {
   FeedSearchMatch,
   HouseholdMemberView,
   HouseholdCookRatingView,
-  IngredientReviewItemView,
   IngredientReviewQueuePageView,
   IngredientCatalogPageView,
   IngredientReviewSuggestionView,
   RecipeDetailView,
-  RecipeFolderTreeNode,
   RecipeHistoryDayView,
   RecipeHistoryEventView,
   RecipeHistoryPageView,
@@ -91,12 +85,13 @@ import type {
 } from "@/types/view-models";
 
 type DatabaseHandle = Awaited<ReturnType<typeof openDatabase>>["db"];
-type RecipeGraph = Awaited<ReturnType<typeof getFeedRecipeRows>>[number];
-type FeedCardRow = FeedPinCard & {
-  searchMatchTier: number;
-  pin: RecipeGraph["pin"];
-  hasCalendarEntry: boolean;
+type IngredientSearchQuery = Awaited<ReturnType<typeof resolveIngredientSearchQuery>>;
+type FeedOrderRow = {
+  recipeId: string;
   updatedAt: string;
+  averageRating: number | null;
+  searchMatchTier: number;
+  searchMatches: FeedSearchMatch[];
 };
 
 type FeedCursor = {
@@ -110,30 +105,29 @@ type FeedCursor = {
 const DEFAULT_FEED_PAGE_SIZE = 50;
 const MAX_FEED_PAGE_SIZE = 100;
 const PINTEREST_FOLDER_SOURCE = "pinterest";
-
-export async function getFeedPins(searchText?: string): Promise<FeedPinCard[]> {
-  const [context, appAccess] = await Promise.all([
-    requireHouseholdContext(),
-    getCurrentUserAccess(),
-  ]);
-  const { db, sqlite } = await openDatabase();
-
-  try {
-    const rows = await getFeedRecipeRows(db, context.householdId);
-    const cards = await prepareFeedCards({
-      rows,
-      householdId: context.householdId,
-      db,
-      searchText,
-      filters: defaultFeedFilters,
-      subscriptionTier: appAccess.subscriptionTier,
-    });
-
-    return cards.map(({ updatedAt: _updatedAt, searchMatchTier: _tier, ...card }) => card);
-  } finally {
-    await sqlite.close();
-  }
-}
+const PIN_CONTENT_COLUMNS = {
+  pinterestPinId: true,
+  title: true,
+  description: true,
+  link: true,
+  dominantColor: true,
+  mediaJson: true,
+  rawJson: true,
+} as const;
+const RECIPE_CONTENT_RELATION = {
+  columns: { rawRecipeJson: false, nutritionJson: false } as const,
+  with: {
+    ingredients: {
+      columns: { aiSuggestionsJson: false, aiParseReason: false } as const,
+      orderBy: [asc(householdRecipeIngredients.position)],
+      with: {
+        canonicalIngredient: { columns: { displayName: true } as const },
+        measurements: { orderBy: [asc(householdRecipeIngredientMeasurements.position)] },
+      },
+    },
+    steps: { orderBy: [asc(householdRecipeSteps.position)] },
+  },
+};
 
 export async function getCustomRecipeBoardOptions() {
   const context = await requireHouseholdContext();
@@ -157,7 +151,7 @@ export async function getCustomRecipeBoardOptions() {
         columns: { scope: true },
       }),
     ]);
-    const scopes = new Set(connection?.scope?.split(",").map((scope) => scope.trim()) ?? []);
+    const scopes = parsePinterestScopes(connection?.scope);
     return {
       canPublish: scopes.has("pins:write") && scopes.has("boards:read"),
       boards: rows.map((row) => ({
@@ -186,22 +180,11 @@ export async function getFeedPinsPage({
   /** Used by tests and callers continuing an existing randomized feed. */
   randomSeed?: string;
 }): Promise<FeedPinsPage> {
-  const [context, appAccess] = await Promise.all([
-    requireHouseholdContext(),
-    getCurrentUserAccess(),
-  ]);
+  const context = await requireHouseholdContext();
+  const generatedAt = Date.now();
   const { db, sqlite } = await openDatabase();
 
   try {
-    const rows = await getFeedRecipeRows(db, context.householdId, tagId);
-    const cards = await prepareFeedCards({
-      rows,
-      householdId: context.householdId,
-      db,
-      searchText,
-      filters,
-      subscriptionTier: appAccess.subscriptionTier,
-    });
     const normalizedPageSize = Number.isInteger(pageSize)
       ? Math.min(Math.max(pageSize, 1), MAX_FEED_PAGE_SIZE)
       : DEFAULT_FEED_PAGE_SIZE;
@@ -210,34 +193,32 @@ export async function getFeedPinsPage({
     const activeRandomSeed = shouldRandomize
       ? decodedCursor?.randomSeed ?? randomSeed ?? crypto.randomUUID()
       : null;
-    const orderedCards = activeRandomSeed
-      ? sortFeedCardsRandomly(cards, activeRandomSeed)
-      : cards;
-    const exactCursorIndex = decodedCursor
-      ? orderedCards.findIndex((card) => matchesCursor(card, decodedCursor))
-      : -1;
-    const startIndex = decodedCursor
-      ? exactCursorIndex >= 0
-        ? exactCursorIndex + 1
-        : activeRandomSeed
-          ? 0
-          : orderedCards.findIndex((card) => isAfterCursor(card, decodedCursor))
-      : 0;
-    const safeStartIndex = startIndex > 0 ? startIndex : 0;
-    const items = orderedCards
-      .slice(safeStartIndex, safeStartIndex + normalizedPageSize)
-      .map(({ updatedAt, ...card }) => card);
-    const nextItem = orderedCards[safeStartIndex + normalizedPageSize];
-    const lastVisibleItem =
-      items.length > 0 ? orderedCards[safeStartIndex + items.length - 1] : null;
+    const orderedRows = activeRandomSeed
+      ? await getRandomFeedOrder(db, context.householdId, activeRandomSeed)
+      : await getSortedFeedOrder(db, {
+          householdId: context.householdId,
+          searchText,
+          tagId,
+          filters,
+          isContinuation: decodedCursor !== null,
+        });
+    let startIndex = 0;
+    if (decodedCursor) {
+      const nextIndex = orderedRows.findIndex((row) =>
+        activeRandomSeed
+          ? compareRandomFeedOrder(activeRandomSeed, row.recipeId, decodedCursor.recipeId) > 0
+          : isAfterCursor(row, decodedCursor),
+      );
+      startIndex = nextIndex === -1 ? orderedRows.length : nextIndex;
+    }
+    const pageRows = orderedRows.slice(startIndex, startIndex + normalizedPageSize);
+    const hasMore = orderedRows.length > startIndex + normalizedPageSize;
 
     return {
-      items,
-      nextCursor:
-        nextItem && lastVisibleItem
-          ? encodeFeedCursor(lastVisibleItem, activeRandomSeed)
-          : null,
-      hasMore: Boolean(nextItem),
+      items: await loadFeedCards(db, context.householdId, pageRows),
+      nextCursor: hasMore ? encodeFeedCursor(pageRows[pageRows.length - 1], activeRandomSeed) : null,
+      hasMore,
+      generatedAt,
     };
   } finally {
     await sqlite.close();
@@ -251,7 +232,6 @@ export async function getRecipeDetail(
   const { db, sqlite } = await openDatabase();
 
   try {
-    await ensureSavedForLaterTag(db, context.householdId);
     const row = await db.query.householdRecipes
       .findFirst({
         where: (table, { and, eq, isNull }) =>
@@ -262,8 +242,19 @@ export async function getRecipeDetail(
           ),
         with: {
           pin: {
+            columns: PIN_CONTENT_COLUMNS,
             with: {
               recipeExtractions: {
+                columns: {
+                  status: true,
+                  method: true,
+                  selected: true,
+                  sourceId: true,
+                  contentVariant: true,
+                  lowConfidence: true,
+                  failureReason: true,
+                  warningsJson: true,
+                },
                 orderBy: (table, { desc: orderDesc }) => [
                   orderDesc(table.createdAt),
                 ],
@@ -285,20 +276,7 @@ export async function getRecipeDetail(
               tag: true,
             },
           },
-          recipeInstructions: {
-            with: {
-              ingredients: {
-                orderBy: (table, { asc }) => [asc(table.position)],
-                with: {
-                  canonicalIngredient: true,
-                  measurements: { orderBy: (table, { asc }) => [asc(table.position)] },
-                },
-              },
-              steps: {
-                orderBy: (table, { asc }) => [asc(table.position)],
-              },
-            },
-          },
+          recipeInstructions: RECIPE_CONTENT_RELATION,
           reviews: {
             orderBy: (table, { desc: orderDesc }) => [orderDesc(table.createdAt)],
             with: {
@@ -312,26 +290,14 @@ export async function getRecipeDetail(
       return null;
     }
 
-    let versions = await db.query.householdRecipeVersions.findMany({
+    const storedVersions = await db.query.householdRecipeVersions.findMany({
       where: (table, { and, eq }) => and(eq(table.recipeId, row.recipeId), eq(table.householdId, context.householdId)),
       orderBy: (table, { asc }) => [asc(table.versionNumber)],
     });
-    if (versions.length === 0) {
-      const imageSources = resolveRecipeImageSources(row.imageUrl, row.recipeInstructions?.imageUrl, row.pin.mediaJson, row.pin.rawJson);
-      const snapshot = {
-        title: row.title ?? row.pin.title ?? row.recipeInstructions?.title ?? "Untitled recipe",
-        description: row.description ?? row.pin.description ?? row.recipeInstructions?.description ?? null,
-        imageUrl: imageSources.imageUrl, sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
-        dominantColor: row.pin.dominantColor, yieldText: row.recipeInstructions?.yieldText ?? null,
-        prepTime: row.recipeInstructions?.prepTime ?? null, cookTime: row.recipeInstructions?.cookTime ?? null, totalTime: row.recipeInstructions?.totalTime ?? null,
-        ingredients: row.recipeInstructions?.ingredients.map((ingredient) => ({ id: ingredient.ingredientId, originalText: ingredient.originalText, displayText: ingredient.originalText, measurements: ingredient.measurements.map((measurement) => ({ id: measurement.ingredientMeasurementId, amountText: measurement.amountText, amountValue: measurement.amountValue, amountMaxValue: measurement.amountMaxValue, unit: measurement.unit })), amount: ingredient.amountText, amountValue: ingredient.amountValue, amountMaxValue: ingredient.amountMaxValue, unit: ingredient.unit, parsedText: ingredient.ingredientText, notes: ingredient.notes, canonicalIngredientId: ingredient.canonicalIngredientId, canonicalName: ingredient.canonicalIngredient?.displayName ?? null, attributes: parseJsonArray(ingredient.attributesJson), normalizationStatus: toIngredientStatus(ingredient.normalizationStatus) })) ?? [],
-        steps: row.recipeInstructions?.steps.map((step) => ({ id: step.stepId, section: step.section, text: step.text })) ?? [],
-      };
-      await db.insert(householdRecipeVersions).values({ householdId: context.householdId, recipeId: row.recipeId, versionNumber: 1, ingredientsJson: JSON.stringify(snapshot.ingredients.map((item) => item.originalText)), stepsJson: JSON.stringify(snapshot.steps), snapshotJson: JSON.stringify(snapshot), note: "Original recipe", createdAt: row.createdAt }).run();
-      versions = [{ recipeVersionId: "", householdId: context.householdId, recipeId: row.recipeId, versionNumber: 1, ingredientsJson: JSON.stringify(snapshot.ingredients.map((item) => item.originalText)), stepsJson: JSON.stringify(snapshot.steps), snapshotJson: JSON.stringify(snapshot), note: "Original recipe", createdByClerkUserId: null, createdAt: row.createdAt }];
-    }
-    const primaryVersion = versions.at(-1) ?? null;
-    const primaryIngredients = primaryVersion ? parseVersionIngredientLines(primaryVersion.ingredientsJson) : null;
+    const content = toRecipeContent(row);
+    const versions = withLiveContent(row, content, storedVersions);
+    const primaryVersion = versions[versions.length - 1];
+    const primaryIngredientText = getVersionIngredientText(primaryVersion, content.ingredients);
     const latestExtraction = row.pin.recipeExtractions[0];
     const selectedExtraction = row.pin.recipeExtractions.find(
       (extraction) => extraction.selected && extraction.sourceId === row.recipeInstructions?.sourceId,
@@ -367,22 +333,17 @@ export async function getRecipeDetail(
     return {
       recipeId: row.recipeId,
       tags: row.tagMemberships
-        .map((membership) => ({ tagId: membership.tag.tagId, name: membership.tag.name }))
+        .map(({ tag }) => ({
+          tagId: tag.tagId,
+          name: tag.normalizedName === LEGACY_SAVE_FOR_LATER_TAG_NORMALIZED_NAME ? SAVE_FOR_LATER_TAG_NAME : tag.name,
+        }))
         .sort((left, right) => left.name.localeCompare(right.name)),
       folderPath,
-      pin: row.pin,
-      title:
-        row.title ??
-        row.pin.title ??
-        row.recipeInstructions?.title ??
-        "Untitled recipe",
-      imageUrl: imageSources.imageUrl,
+      pin: { pinterestPinId: row.pin.pinterestPinId },
+      title: content.title,
+      imageUrl: content.imageUrl,
       previewImageUrl: imageSources.previewImageUrl,
-      description:
-        row.description ??
-        row.pin.description ??
-        row.recipeInstructions?.description ??
-        null,
+      description: content.description,
       author: row.recipeInstructions?.author ?? null,
       siteName: row.recipeInstructions?.siteName ?? null,
       sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
@@ -396,33 +357,13 @@ export async function getRecipeDetail(
       averageRating: aggregate.averageRating,
       reviewCount: aggregate.reviewCount,
       reviews,
-      primaryVersionNumber: primaryVersion?.versionNumber ?? 1,
-      versions: toRecipeVersionViews(versions, row.recipeInstructions?.ingredients.map((ingredient) => ingredient.originalText) ?? []),
-      ingredients:
-        row.recipeInstructions?.ingredients.map((ingredient, index) => ({
-          id: ingredient.ingredientId,
-          originalText: primaryIngredients?.[index] ?? ingredient.originalText,
-          displayText: primaryIngredients?.[index] ?? ingredient.originalText,
-          measurements: ingredient.measurements.map((measurement) => ({ id: measurement.ingredientMeasurementId, amountText: measurement.amountText, amountValue: measurement.amountValue, amountMaxValue: measurement.amountMaxValue, unit: measurement.unit })),
-          amount: ingredient.amountText,
-          amountValue: ingredient.amountValue,
-          amountMaxValue: ingredient.amountMaxValue,
-          unit: ingredient.unit,
-          parsedText: ingredient.ingredientText,
-          notes: ingredient.notes,
-          canonicalIngredientId: ingredient.canonicalIngredientId,
-          canonicalName: ingredient.canonicalIngredient?.displayName ?? null,
-          attributes: parseJsonArray(ingredient.attributesJson),
-          normalizationStatus: toIngredientStatus(
-            ingredient.normalizationStatus,
-          ),
-        })) ?? [],
-      steps:
-        row.recipeInstructions?.steps.map((step) => ({
-          id: step.stepId,
-          section: step.section,
-          text: step.text,
-        })) ?? [],
+      primaryVersionNumber: primaryVersion.versionNumber,
+      versions: toRecipeVersionViews(versions),
+      ingredients: content.ingredients.map((ingredient) => {
+        const text = primaryIngredientText.get(ingredient.id) ?? ingredient.originalText;
+        return { ...ingredient, originalText: text, displayText: text };
+      }),
+      steps: content.steps,
       extractionProvenance:
         selectedExtraction?.contentVariant === "pin_image_ocr"
           ? "image"
@@ -443,68 +384,98 @@ export async function getRecipeDetail(
 /**
  * Loads only the fields safe to show to anyone who knows a recipe's public URL.
  * Unlike getRecipeDetail, this deliberately does not resolve a household or load
- * reviews, folders, extraction state, or raw Pinterest records.
+ * reviews, folders, extraction state, or raw Pinterest records. Cached per
+ * request because the page and its metadata both need it.
  */
-export async function getPublicRecipeDetail(
+export const getPublicRecipeDetail = cache(async function getPublicRecipeDetail(
   recipeId: string,
   versionNumber = 1,
 ): Promise<PublicRecipeVersionDetailView | null> {
+  if (!Number.isInteger(versionNumber) || versionNumber < 1) return null;
   const { db, sqlite } = await openDatabase();
 
   try {
-    const versions = await db.query.householdRecipeVersions.findMany({
-      where: (table, { eq }) => eq(table.recipeId, recipeId),
-      orderBy: (table, { desc: orderDesc }) => [orderDesc(table.versionNumber)],
-    });
-    const selected = versions.find((version) => version.versionNumber === versionNumber);
-    if (!selected && versions.length === 0 && versionNumber === 1) {
+    const recipe = await findPublicRecipe(db, recipeId);
+    if (!recipe) return null;
+
+    const [selected, latestVersion] = await Promise.all([
+      db.query.householdRecipeVersions.findFirst({
+        where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.versionNumber, versionNumber)),
+        columns: { snapshotJson: true },
+      }),
+      findLatestVersionNumber(db, recipeId),
+    ]);
+    if (!selected && (latestVersion !== null || versionNumber !== 1)) return null;
+
+    let content = selected ? parseRecipeSnapshot(selected.snapshotJson) : null;
+    let previewImageUrl: string | null = null;
+    if (!content || isEmptyRecipeContent(content)) {
       const row = await db.query.householdRecipes.findFirst({
-        where: (table, { and, eq, isNull }) => and(eq(table.recipeId, recipeId), isNull(table.removedAt)),
-        with: { pin: true, recipeInstructions: { with: { ingredients: { orderBy: (table, { asc }) => [asc(table.position)], with: { canonicalIngredient: true, measurements: { orderBy: (table, { asc }) => [asc(table.position)] } } }, steps: { orderBy: (table, { asc }) => [asc(table.position)] } } } },
+        where: (table, { eq }) => eq(table.recipeId, recipeId),
+        with: { pin: { columns: PIN_CONTENT_COLUMNS }, recipeInstructions: RECIPE_CONTENT_RELATION },
       });
-      if (!row) return null;
-      const household = await db.query.households.findFirst({
-        where: (table, { eq }) => eq(table.householdId, row.householdId),
-        columns: { name: true },
-      });
-      const imageSources = resolveRecipeImageSources(row.imageUrl, row.recipeInstructions?.imageUrl, row.pin.mediaJson, row.pin.rawJson);
-      return {
-        recipeId: row.recipeId, title: row.title ?? row.pin.title ?? row.recipeInstructions?.title ?? "Untitled recipe", imageUrl: imageSources.imageUrl, previewImageUrl: imageSources.previewImageUrl,
-        householdName: household?.name ?? "A Food Picker kitchen",
-        description: row.description ?? row.pin.description ?? row.recipeInstructions?.description ?? null, sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link, dominantColor: row.pin.dominantColor,
-        yieldText: row.recipeInstructions?.yieldText ?? null, prepTime: row.recipeInstructions?.prepTime ?? null, cookTime: row.recipeInstructions?.cookTime ?? null, totalTime: row.recipeInstructions?.totalTime ?? null,
-        ingredients: row.recipeInstructions?.ingredients.map((ingredient) => ({ id: ingredient.ingredientId, originalText: ingredient.originalText, displayText: ingredient.originalText, measurements: ingredient.measurements.map((measurement) => ({ id: measurement.ingredientMeasurementId, amountText: measurement.amountText, amountValue: measurement.amountValue, amountMaxValue: measurement.amountMaxValue, unit: measurement.unit })), amount: ingredient.amountText, amountValue: ingredient.amountValue, amountMaxValue: ingredient.amountMaxValue, unit: ingredient.unit, parsedText: ingredient.ingredientText, notes: ingredient.notes, canonicalIngredientId: ingredient.canonicalIngredientId, canonicalName: ingredient.canonicalIngredient?.displayName ?? null, attributes: parseJsonArray(ingredient.attributesJson), normalizationStatus: toIngredientStatus(ingredient.normalizationStatus) })) ?? [],
-        steps: row.recipeInstructions?.steps.map((step) => ({ id: step.stepId, section: step.section, text: step.text })) ?? [], versionNumber: 1, latestVersionNumber: 1,
-      };
+      const liveContent = row ? toRecipeContent(row) : null;
+      if (row && liveContent && (!content || !isEmptyRecipeContent(liveContent))) {
+        content = liveContent;
+        previewImageUrl = resolveRecipeImageSources(
+          row.imageUrl,
+          row.recipeInstructions?.imageUrl,
+          row.pin.mediaJson,
+          row.pin.rawJson,
+        ).previewImageUrl;
+      }
     }
-    if (!selected) return null;
-    const snapshot = parseJsonRecord(selected.snapshotJson) as PublicRecipeDetailView | null;
-    if (!snapshot || typeof snapshot.title !== "string" || !Array.isArray(snapshot.ingredients) || !Array.isArray(snapshot.steps)) return null;
-    const household = await db.query.households.findFirst({
-      where: (table, { eq }) => eq(table.householdId, selected.householdId),
-      columns: { name: true },
-    });
-    return { ...snapshot, recipeId, previewImageUrl: null, householdName: household?.name ?? "A Food Picker kitchen", versionNumber: selected.versionNumber, latestVersionNumber: versions[0]?.versionNumber ?? selected.versionNumber };
+    if (!content) return null;
+
+    return {
+      recipeId,
+      title: content.title,
+      description: content.description ?? null,
+      imageUrl: content.imageUrl ?? null,
+      previewImageUrl,
+      sourceUrl: content.sourceUrl ?? null,
+      dominantColor: content.dominantColor ?? null,
+      yieldText: content.yieldText ?? null,
+      prepTime: content.prepTime ?? null,
+      cookTime: content.cookTime ?? null,
+      totalTime: content.totalTime ?? null,
+      // Review state is for the kitchen only; visitors cannot act on it.
+      ingredients: content.ingredients.map((ingredient) => ({ ...ingredient, normalizationStatus: "auto_matched" as const })),
+      steps: content.steps,
+      householdName: recipe.household.name || "A Food Picker kitchen",
+      versionNumber,
+      latestVersionNumber: latestVersion ?? 1,
+    };
+  } finally {
+    await sqlite.close();
+  }
+});
+
+export async function getLatestPublicRecipeVersion(recipeId: string): Promise<number | null> {
+  const { db, sqlite } = await openDatabase();
+  try {
+    if (!(await findPublicRecipe(db, recipeId))) return null;
+    return (await findLatestVersionNumber(db, recipeId)) ?? 1;
   } finally {
     await sqlite.close();
   }
 }
 
-export async function getLatestPublicRecipeVersion(recipeId: string): Promise<number | null> {
-  const { db, sqlite } = await openDatabase();
-  try {
-    const version = await db.query.householdRecipeVersions.findFirst({
-      where: (table, { eq }) => eq(table.recipeId, recipeId),
-      orderBy: (table, { desc: orderDesc }) => [orderDesc(table.versionNumber)],
-      columns: { versionNumber: true },
-    });
-    if (version) return version.versionNumber;
-    const recipe = await db.query.householdRecipes.findFirst({
-      where: (table, { and, eq, isNull }) => and(eq(table.recipeId, recipeId), isNull(table.removedAt)),
-      columns: { recipeId: true },
-    });
-    return recipe ? 1 : null;
-  } finally { await sqlite.close(); }
+async function findPublicRecipe(db: DatabaseHandle, recipeId: string) {
+  return await db.query.householdRecipes.findFirst({
+    where: (table, { and, eq, isNull }) => and(eq(table.recipeId, recipeId), isNull(table.removedAt)),
+    columns: { recipeId: true },
+    with: { household: { columns: { name: true } } },
+  });
+}
+
+async function findLatestVersionNumber(db: DatabaseHandle, recipeId: string) {
+  const latest = await db.query.householdRecipeVersions.findFirst({
+    where: (table, { eq }) => eq(table.recipeId, recipeId),
+    orderBy: (table, { desc: orderDesc }) => [orderDesc(table.versionNumber)],
+    columns: { versionNumber: true },
+  });
+  return latest?.versionNumber ?? null;
 }
 
 /**
@@ -523,6 +494,7 @@ export async function hasCurrentUserRecipeAccess(recipeId: string): Promise<bool
   try {
     const membership = await db.query.householdMembers.findFirst({
       where: (table, { eq }) => eq(table.clerkUserId, userId),
+      orderBy: (table, { asc }) => [asc(table.joinedAt), asc(table.membershipId)],
       columns: { householdId: true },
     });
 
@@ -581,98 +553,26 @@ function buildRecipeFolderPath(folder: FolderPathRecord | null) {
   return path;
 }
 
-export async function getPinterestRecipeFolderTree(): Promise<RecipeFolderTreeNode[]> {
-  const context = await requireHouseholdContext();
-  const { db, sqlite } = await openDatabase();
-
-  try {
-    const [folders, membershipCounts] = await Promise.all([
-      db.query.recipeFolders.findMany({
-        where: (table, { and, eq }) =>
-          and(
-            eq(table.householdId, context.householdId),
-            eq(table.source, PINTEREST_FOLDER_SOURCE),
-        ),
-        orderBy: (table, { asc }) => [asc(table.sourceType), asc(table.name)],
-      }),
-      db.query.recipeFolderMemberships.findMany({
-        where: (table, { and, eq }) =>
-          and(
-            eq(table.householdId, context.householdId),
-            eq(table.source, PINTEREST_FOLDER_SOURCE),
-          ),
-        columns: {
-          folderId: true,
-        },
-      }),
-    ]);
-
-    const recipeCountByFolderId = new Map<string, number>();
-    for (const membership of membershipCounts) {
-      recipeCountByFolderId.set(
-        membership.folderId,
-        (recipeCountByFolderId.get(membership.folderId) ?? 0) + 1,
-      );
-    }
-    const nodesById = new Map<string, RecipeFolderTreeNode>();
-
-    for (const folder of folders) {
-      nodesById.set(folder.folderId, {
-        folderId: folder.folderId,
-        name: folder.name,
-        parentFolderId: folder.parentFolderId,
-        sourceType: folder.sourceType === "section" ? "section" : "board",
-        pinterestBoardId: folder.pinterestBoardId,
-        pinterestSectionId: folder.pinterestSectionId,
-        recipeCount: recipeCountByFolderId.get(folder.folderId) ?? 0,
-        children: [],
-      });
-    }
-
-    const roots: RecipeFolderTreeNode[] = [];
-
-    for (const node of nodesById.values()) {
-      if (node.parentFolderId) {
-        const parent = nodesById.get(node.parentFolderId);
-        if (parent) {
-          parent.children.push(node);
-          continue;
-        }
-      }
-
-      roots.push(node);
-    }
-
-    for (const node of nodesById.values()) {
-      node.children.sort((left, right) => (left.name ?? "").localeCompare(right.name ?? ""));
-    }
-
-    roots.sort((left, right) => (left.name ?? "").localeCompare(right.name ?? ""));
-    return roots;
-  } finally {
-    await sqlite.close();
-  }
-}
-
 export async function getRecipeHistoryPage(
   monthParam?: string,
   selectedRecipeId?: string,
 ): Promise<RecipeHistoryPageView> {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
+  const today = getTodayDayString(new Date(), context.householdTimeZone);
   const month = isValidMonthString(monthParam ?? "")
     ? (monthParam as string)
-    : getTodayMonthString();
-  const nextMonth = shiftMonth(month, 1);
+    : today.slice(0, 7);
+  const calendarDays = buildCalendarDays(month);
 
   try {
-    const [eventRows, recipeRows, reviewerNames] = await Promise.all([
+    const [eventRows, recipeRows, ratings, reviewerNames] = await Promise.all([
       db.query.householdRecipeEvents.findMany({
-        where: (table, { and, eq, gte, lt }) =>
+        where: (table, { and, eq }) =>
           and(
             eq(table.householdId, context.householdId),
-            gte(table.date, buildMonthStart(month)),
-            lt(table.date, buildMonthStart(nextMonth)),
+            gte(table.date, calendarDays[0].date),
+            lte(table.date, calendarDays[calendarDays.length - 1].date),
           ),
         orderBy: (table, { asc: orderAsc }) => [
           orderAsc(table.date),
@@ -680,53 +580,33 @@ export async function getRecipeHistoryPage(
         ],
         with: {
           recipe: {
+            columns: { recipeId: true, title: true, imageUrl: true, description: true },
             with: {
-              pin: true,
-              recipeInstructions: true,
+              pin: { columns: { title: true, description: true, mediaJson: true, rawJson: true } },
+              recipeInstructions: { columns: { title: true, description: true, siteName: true, imageUrl: true } },
             },
           },
           review: true,
         },
       }),
-      db.query.householdRecipes.findMany({
-        where: (table, { and, eq, isNull }) => and(
-          eq(table.householdId, context.householdId),
-          isNull(table.removedAt),
-        ),
-        with: {
-          pin: true,
-          recipeInstructions: true,
-          reviews: true,
-        },
-        orderBy: (table, { asc: orderAsc }) => [orderAsc(table.updatedAt)],
-      }),
+      selectRecipeSummaries(db, activeRecipesOf(context.householdId)),
+      getRatingAggregates(db, context.householdId),
       getReviewerNameMap(context.householdId),
+    ]);
+    const [images, versionNumbers] = await Promise.all([
+      resolveSummaryImages(db, recipeRows),
+      getVersionNumbers(db, eventRows.flatMap((event) => event.review?.recipeVersionId ?? [])),
     ]);
 
     const recipeOptions = recipeRows
-      .map((recipe) => {
-        const imageSources = resolveRecipeImageSources(
-          recipe.imageUrl,
-          recipe.recipeInstructions?.imageUrl,
-          recipe.pin.mediaJson,
-          recipe.pin.rawJson,
-        );
-        const aggregate = getRecipeReviewAggregate(recipe.reviews);
-
-        return {
-          recipeId: recipe.recipeId,
-          recipeTitle:
-            recipe.title ??
-            recipe.pin.title ??
-            recipe.recipeInstructions?.title ??
-            "Untitled recipe",
-          recipeImageUrl: imageSources.imageUrl,
-          recipePreviewImageUrl: imageSources.previewImageUrl,
-          dominantColor: recipe.pin.dominantColor,
-          averageRating: aggregate.averageRating,
-          reviewCount: aggregate.reviewCount,
-        } satisfies RecipeHistoryRecipeOption;
-      })
+      .map((recipe) => ({
+        recipeId: recipe.recipeId,
+        recipeTitle: getSummaryTitle(recipe),
+        recipeImageUrl: images.get(recipe.recipeId)?.imageUrl ?? null,
+        recipePreviewImageUrl: images.get(recipe.recipeId)?.previewImageUrl ?? null,
+        dominantColor: recipe.dominantColor,
+        ...(ratings.get(recipe.recipeId) ?? UNRATED),
+      }) satisfies RecipeHistoryRecipeOption)
       .sort((left, right) => left.recipeTitle.localeCompare(right.recipeTitle));
     const selectedRecipe =
       recipeOptions.find((recipe) => recipe.recipeId === selectedRecipeId) ??
@@ -734,14 +614,13 @@ export async function getRecipeHistoryPage(
     const eventsByDate = new Map<string, RecipeHistoryEventView[]>();
 
     for (const event of eventRows) {
-      const eventView = toRecipeHistoryEventView(event, reviewerNames, context);
+      const eventView = toRecipeHistoryEventView(event, reviewerNames, context, today, versionNumbers);
       const existing = eventsByDate.get(event.date) ?? [];
       existing.push(eventView);
       eventsByDate.set(event.date, existing);
     }
 
-    const today = getTodayDayString();
-    const days: RecipeHistoryDayView[] = buildCalendarDays(month).map((day) => ({
+    const days: RecipeHistoryDayView[] = calendarDays.map((day) => ({
       date: day.date,
       dayNumber: day.dayNumber,
       inCurrentMonth: day.inCurrentMonth,
@@ -753,8 +632,9 @@ export async function getRecipeHistoryPage(
     return {
       month,
       monthLabel: formatMonthLabel(month),
+      today,
       previousMonth: shiftMonth(month, -1),
-      nextMonth,
+      nextMonth: shiftMonth(month, 1),
       days,
       recipeOptions,
       selectedRecipe,
@@ -793,14 +673,17 @@ export async function getShoppingCartPage(): Promise<ShoppingCartPageView> {
             orderBy: (table, { asc: orderAsc }) => [orderAsc(table.date), orderAsc(table.createdAt)],
             with: {
               recipe: {
+                columns: { title: true, imageUrl: true },
                 with: {
-                  pin: true,
+                  pin: { columns: { title: true, mediaJson: true, rawJson: true } },
                   recipeInstructions: {
+                    columns: { title: true, imageUrl: true },
                     with: {
                       ingredients: {
+                        columns: { aiSuggestionsJson: false, aiParseReason: false },
                         orderBy: (table, { asc: orderAsc }) => [orderAsc(table.position)],
                         with: {
-                          canonicalIngredient: true,
+                          canonicalIngredient: { columns: { displayName: true } },
                           measurements: { orderBy: (table, { asc: orderAsc }) => [orderAsc(table.position)] },
                           alternatives: {
                             orderBy: (table, { asc: orderAsc }) => [orderAsc(table.position)],
@@ -822,7 +705,12 @@ export async function getShoppingCartPage(): Promise<ShoppingCartPageView> {
       date: event.date,
       recipeId: event.recipeId,
       recipeTitle: event.recipe.title ?? event.recipe.pin.title ?? event.recipe.recipeInstructions?.title ?? "Untitled recipe",
-      recipeImageUrl: event.recipe.imageUrl ?? getPinImageUrl(event.recipe.pin.mediaJson, event.recipe.pin.rawJson),
+      recipeImageUrl: resolveRecipeImageSources(
+        event.recipe.imageUrl,
+        event.recipe.recipeInstructions?.imageUrl,
+        event.recipe.pin.mediaJson,
+        event.recipe.pin.rawJson,
+      ).imageUrl,
     }));
     const allItems = buildShoppingCartItems(events.flatMap((event) => {
       const sourceMeal = sourceMeals.find((meal) => meal.eventId === event.eventId)!;
@@ -861,7 +749,7 @@ export async function getShoppingCartPage(): Promise<ShoppingCartPageView> {
           ? !item.alternativeOptions.some((option) => option.canonicalIngredientId && enabledAlwaysHaveIds.has(option.canonicalIngredientId))
           : !item.canonicalIngredientId || !enabledAlwaysHaveIds.has(item.canonicalIngredientId))
         .map((item, index) => {
-          const state = stateByItemId.get(item.itemId);
+          const state = findSavedCartItemState(item, stateByItemId);
           return { ...item, isAlwaysHave: item.canonicalIngredientId ? alwaysHaves.some((alwaysHave) => alwaysHave.canonicalIngredientId === item.canonicalIngredientId) : false, checked: state?.checked ?? false, sortPosition: state?.sortPosition ?? index };
         })
         .sort((left, right) => Number(left.checked) - Number(right.checked) || left.sortPosition - right.sortPosition || left.displayName.localeCompare(right.displayName)),
@@ -880,72 +768,38 @@ export async function getRecipeOpsList(
   const { db, sqlite } = await openDatabase();
 
   try {
-    const rows = await db.query.householdRecipes
-      .findMany({
-        where: (table, { eq }) => eq(table.householdId, context.householdId),
-        with: {
-          pin: {
-            with: {
-              recipeExtractions: {
-                orderBy: (table, { desc: orderDesc }) => [
-                  orderDesc(table.createdAt),
-                ],
-              },
-            },
-          },
-          recipeInstructions: {
-            with: {
-              ingredients: {
-                columns: {
-                  normalizationStatus: true,
-                },
-              },
-            },
-          },
-        },
-      });
+    const where = eq(householdRecipes.householdId, context.householdId);
+    const [rows, statuses] = await Promise.all([
+      selectRecipeSummaries(db, where),
+      getRecipeStatuses(db, context.householdId, where),
+    ]);
+    const images = await resolveSummaryImages(db, rows);
     const normalizedQuery = searchText?.trim().toLowerCase() ?? "";
 
     return rows
       .map((row) => {
-        const latestExtraction = row.pin.recipeExtractions[0];
-        const ingredientReviewCount = getIngredientReviewCount(
-          row.recipeInstructions?.ingredients,
-        );
-        const status = derivePinStatus({
-          removedAt: row.removedAt,
-          hasRecipe: Boolean(row.recipeInstructions),
-          latestExtractionStatus: latestExtraction?.status,
-          latestExtractionLowConfidence: latestExtraction?.lowConfidence,
-          ingredientReviewCount,
-        });
+        const state = statuses.get(row.recipeId);
+        const status = state?.status ?? "not_extracted";
         const summary = summarizeRecipeOps({
           status,
-          hasRecipeContent: Boolean(row.recipeInstructions),
-          latestExtractionStatus: latestExtraction?.status ?? null,
-          latestFailureReason: latestExtraction?.failureReason ?? null,
-          latestLowConfidence: latestExtraction?.lowConfidence ?? false,
-          ingredientReviewCount,
-          latestWarnings: parseJsonArray(latestExtraction?.warningsJson),
+          hasRecipeContent: state?.hasRecipe ?? false,
+          latestExtractionStatus: state?.extractionStatus ?? null,
+          latestFailureReason: state?.failureReason ?? null,
+          latestLowConfidence: state?.lowConfidence ?? false,
+          ingredientReviewCount: state?.ingredientReviewCount ?? 0,
+          latestWarnings: parseJsonArray(state?.warningsJson),
         });
 
         return {
           recipeId: row.recipeId,
-          pinId: row.pin.pinterestPinId,
-          title:
-            row.title ??
-            row.pin.title ??
-            row.recipeInstructions?.title ??
-            "Untitled recipe",
-          boardId: row.pin.pinterestBoardId,
+          pinId: row.pinterestPinId,
+          title: getSummaryTitle(row),
+          boardId: row.pinterestBoardId,
           status,
           isFlagged: row.isFlagged,
           updatedAt: row.updatedAt,
-          imageUrl:
-            row.imageUrl ??
-            row.recipeInstructions?.imageUrl ??
-            getPinImageUrl(row.pin.mediaJson, row.pin.rawJson),
-          sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
+          imageUrl: images.get(row.recipeId)?.imageUrl ?? null,
+          sourceUrl: row.canonicalUrl ?? row.link,
           statusSummary: summary.plainLanguageStatus,
           statusReason: summary.latestAttentionReason,
         } satisfies RecipeOpsListItem;
@@ -969,13 +823,12 @@ export async function getPinterestSyncHistory(limit = 25) {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
   try {
-    await reconcileIncompletePinterestSyncRuns(db, context.householdId);
     const runs = await db.query.pinterestSyncRuns.findMany({
       where: (table, { eq }) => eq(table.householdId, context.householdId),
       orderBy: (table, { desc: orderDesc }) => [orderDesc(table.startedAt)],
       limit,
     });
-    return await withPinterestSyncChangeCounts(db, runs);
+    return await withPinterestSyncChangeCounts(db, await resolveUnfinishedSyncRuns(db, runs));
   } finally {
     await sqlite.close();
   }
@@ -985,7 +838,6 @@ export async function getPinterestSyncRunDetail(syncRunId: string) {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
   try {
-    await reconcileIncompletePinterestSyncRuns(db, context.householdId);
     const run = await db.query.pinterestSyncRuns.findFirst({
       where: (table, { and, eq }) => and(
         eq(table.syncRunId, syncRunId),
@@ -993,10 +845,14 @@ export async function getPinterestSyncRunDetail(syncRunId: string) {
       ),
     });
     if (!run) return null;
-    const job = await db.query.pinterestSyncJobs.findFirst({
+    const storedJob = await db.query.pinterestSyncJobs.findFirst({
       where: (table, { eq }) => eq(table.syncRunId, syncRunId),
-      columns: { jobId: true, status: true, lastError: true, lastHeartbeatAt: true },
+      columns: SYNC_JOB_COLUMNS,
     });
+    const resolvedRun = resolveSyncRunStatus(run, storedJob);
+    const job = storedJob && resolvedRun.status === "error" && isUnfinishedSyncJob(storedJob)
+      ? { ...storedJob, status: "error" }
+      : storedJob;
     const latestRun = await db.query.pinterestSyncRuns.findFirst({
       where: (table, { eq }) => eq(table.householdId, context.householdId),
       orderBy: (table, { desc: orderDesc }) => [orderDesc(table.startedAt)],
@@ -1004,7 +860,7 @@ export async function getPinterestSyncRunDetail(syncRunId: string) {
     });
     const changes = await db.query.pinterestSyncRecipeChanges.findMany({
       where: (table, { eq }) => eq(table.syncRunId, syncRunId),
-      orderBy: (table, { asc: orderAsc }) => [asc(table.createdAt)],
+      orderBy: (table, { asc: orderAsc }) => [orderAsc(table.createdAt)],
     });
     const recipeIds = changes.map((change) => change.recipeId);
     const recipes = recipeIds.length === 0 ? [] : await db.query.householdRecipes.findMany({
@@ -1012,10 +868,11 @@ export async function getPinterestSyncRunDetail(syncRunId: string) {
         eq(table.householdId, context.householdId),
         inArray(table.recipeId, recipeIds),
       ),
-      with: { pin: true, recipeInstructions: true },
+      columns: { recipeId: true, title: true },
+      with: { pin: { columns: { title: true } }, recipeInstructions: { columns: { title: true } } },
     });
     const recipeById = new Map(recipes.map((recipe) => [recipe.recipeId, recipe]));
-    const [countedRun] = await withPinterestSyncChangeCounts(db, [run]);
+    const [countedRun] = await withPinterestSyncChangeCounts(db, [resolvedRun]);
     return {
       run: countedRun,
       job,
@@ -1038,23 +895,14 @@ export async function getPinterestSyncRunProgress(syncRunId: string) {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
   try {
-    return await db.query.pinterestSyncRuns.findFirst({
+    const run = await db.query.pinterestSyncRuns.findFirst({
       where: (table, { and, eq }) => and(
         eq(table.syncRunId, syncRunId),
         eq(table.householdId, context.householdId),
       ),
-      columns: {
-        syncRunId: true,
-        status: true,
-        trigger: true,
-        startedAt: true,
-        completedAt: true,
-        expectedPinCount: true,
-        processedPinCount: true,
-        pinCount: true,
-        message: true,
-      },
+      columns: SYNC_PROGRESS_COLUMNS,
     });
+    return run ? (await resolveUnfinishedSyncRuns(db, [run]))[0] : undefined;
   } finally {
     await sqlite.close();
   }
@@ -1065,80 +913,98 @@ export async function getActivePinterestSyncRunProgress() {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
   try {
-    return await db.query.pinterestSyncRuns.findFirst({
+    const run = await db.query.pinterestSyncRuns.findFirst({
       where: (table, { and, eq }) => and(
         eq(table.householdId, context.householdId),
         eq(table.status, "running"),
       ),
       orderBy: (table, { desc: orderDesc }) => [orderDesc(table.startedAt)],
-      columns: {
-        syncRunId: true,
-        status: true,
-        trigger: true,
-        startedAt: true,
-        completedAt: true,
-        expectedPinCount: true,
-        processedPinCount: true,
-        pinCount: true,
-        message: true,
-      },
+      columns: SYNC_PROGRESS_COLUMNS,
     });
+    if (!run) return undefined;
+    const [resolved] = await resolveUnfinishedSyncRuns(db, [run]);
+    return resolved.status === "running" ? resolved : undefined;
   } finally {
     await sqlite.close();
   }
 }
 
-async function reconcileIncompletePinterestSyncRuns(
-  db: DatabaseHandle,
-  householdId: string,
-) {
-  const staleBefore = new Date(Date.now() - (10 * 60 * 1000)).toISOString();
-  const staleNow = new Date().toISOString();
-  const staleMessage = "Pinterest sync was interrupted before Inngest began processing. You can retry it.";
-  await db.update(pinterestSyncJobs).set({
-    status: "error",
-    completedAt: staleNow,
-    lastError: staleMessage,
-    updatedAt: staleNow,
-  }).where(and(
-    eq(pinterestSyncJobs.householdId, householdId),
-    inArray(pinterestSyncJobs.status, ["queued", "running"]),
-    lt(pinterestSyncJobs.updatedAt, staleBefore),
-  )).run();
-  await db.update(pinterestSyncRuns).set({
-    status: "error",
-    completedAt: staleNow,
-    message: staleMessage,
-  }).where(and(
-    eq(pinterestSyncRuns.householdId, householdId),
-    eq(pinterestSyncRuns.status, "running"),
-    lt(pinterestSyncRuns.startedAt, staleBefore),
-  )).run();
-  const connection = await db.query.pinterestAccounts.findFirst({
-    where: (table, { and, eq }) => and(
-      eq(table.householdId, householdId),
-      eq(table.provider, "pinterest"),
-    ),
-    columns: {
-      lastSyncAt: true,
-      lastSyncStatus: true,
-      lastSyncError: true,
-    },
-  });
-  const syncStatus = connection?.lastSyncStatus;
-  if (!connection?.lastSyncAt || (syncStatus !== "success" && syncStatus !== "error")) return;
+const SYNC_PROGRESS_COLUMNS = {
+  syncRunId: true,
+  status: true,
+  trigger: true,
+  startedAt: true,
+  completedAt: true,
+  expectedPinCount: true,
+  processedPinCount: true,
+  pinCount: true,
+  message: true,
+} as const;
+const SYNC_JOB_COLUMNS = {
+  jobId: true,
+  syncRunId: true,
+  status: true,
+  lastError: true,
+  lastHeartbeatAt: true,
+  updatedAt: true,
+  completedAt: true,
+} as const;
 
-  await db.update(pinterestSyncRuns).set({
-    status: syncStatus,
-    completedAt: connection.lastSyncAt,
-    message: syncStatus === "error"
-      ? connection.lastSyncError ?? "Pinterest sync did not complete."
-      : null,
-  }).where(and(
-    eq(pinterestSyncRuns.householdId, householdId),
-    eq(pinterestSyncRuns.status, "running"),
-    lt(pinterestSyncRuns.startedAt, connection.lastSyncAt),
-  )).run();
+type SyncRunState = {
+  syncRunId: string;
+  status: string;
+  startedAt: string;
+  completedAt: string | null;
+  message: string | null;
+};
+type SyncJobState = {
+  syncRunId: string;
+  status: string;
+  lastError: string | null;
+  lastHeartbeatAt: string | null;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
+function isUnfinishedSyncJob(job: SyncJobState) {
+  return job.status === "queued" || job.status === "running";
+}
+
+async function resolveUnfinishedSyncRuns<TRun extends SyncRunState>(db: DatabaseHandle, runs: TRun[]): Promise<TRun[]> {
+  const unfinishedIds = runs.filter((run) => run.status === "running").map((run) => run.syncRunId);
+  if (unfinishedIds.length === 0) return runs;
+  const jobs = await db.query.pinterestSyncJobs.findMany({
+    where: (table, { inArray }) => inArray(table.syncRunId, unfinishedIds),
+    columns: SYNC_JOB_COLUMNS,
+  });
+  const jobByRunId = new Map(jobs.map((job) => [job.syncRunId, job]));
+  return runs.map((run) => resolveSyncRunStatus(run, jobByRunId.get(run.syncRunId)));
+}
+
+/**
+ * Reports a run whose job finished or stopped sending heartbeats as finished,
+ * without writing, so an interrupted sync never looks active.
+ */
+function resolveSyncRunStatus<TRun extends SyncRunState>(run: TRun, job: SyncJobState | undefined): TRun {
+  if (run.status !== "running") return run;
+  if (job && !isUnfinishedSyncJob(job)) {
+    return { ...run, status: job.status, completedAt: job.completedAt ?? job.updatedAt, message: job.lastError };
+  }
+
+  const isStale = isPinterestSyncStale({
+    runStatus: run.status,
+    runStartedAt: run.startedAt,
+    jobUpdatedAt: job?.updatedAt,
+    jobLastHeartbeatAt: job?.lastHeartbeatAt,
+  });
+  if (!isStale) return run;
+
+  return {
+    ...run,
+    status: "error",
+    completedAt: job?.lastHeartbeatAt ?? job?.updatedAt ?? run.startedAt,
+    message: "Pinterest sync was interrupted before it finished. You can retry it.",
+  };
 }
 
 async function withPinterestSyncChangeCounts<TRun extends {
@@ -1148,19 +1014,21 @@ async function withPinterestSyncChangeCounts<TRun extends {
   restoredRecipeCount: number;
 }>(db: DatabaseHandle, runs: TRun[]) {
   if (runs.length === 0) return runs;
-  const changes = await db.query.pinterestSyncRecipeChanges.findMany({
-    where: (table, { inArray: whereInArray }) => whereInArray(
-      table.syncRunId,
-      runs.map((run) => run.syncRunId),
-    ),
-    columns: { syncRunId: true, changeType: true },
-  });
+  const changes = await db
+    .select({
+      syncRunId: pinterestSyncRecipeChanges.syncRunId,
+      changeType: pinterestSyncRecipeChanges.changeType,
+      total: count(),
+    })
+    .from(pinterestSyncRecipeChanges)
+    .where(inArray(pinterestSyncRecipeChanges.syncRunId, runs.map((run) => run.syncRunId)))
+    .groupBy(pinterestSyncRecipeChanges.syncRunId, pinterestSyncRecipeChanges.changeType);
   const countsByRunId = new Map<string, Record<"created" | "removed" | "restored", number>>();
-  for (const change of changes) {
-    if (change.changeType !== "created" && change.changeType !== "removed" && change.changeType !== "restored") continue;
-    const counts = countsByRunId.get(change.syncRunId) ?? { created: 0, removed: 0, restored: 0 };
-    counts[change.changeType] += 1;
-    countsByRunId.set(change.syncRunId, counts);
+  for (const { syncRunId, changeType, total } of changes) {
+    if (changeType !== "created" && changeType !== "removed" && changeType !== "restored") continue;
+    const counts = countsByRunId.get(syncRunId) ?? { created: 0, removed: 0, restored: 0 };
+    counts[changeType] = total;
+    countsByRunId.set(syncRunId, counts);
   }
   return runs.map((run) => {
     const counts = countsByRunId.get(run.syncRunId);
@@ -1212,6 +1080,7 @@ export async function getRecipeOpsDetail(
                 orderBy: (table, { desc: orderDesc }) => [
                   orderDesc(table.fetchedAt),
                 ],
+                limit: 1,
               },
             },
           },
@@ -1282,10 +1151,12 @@ export async function getRecipeOpsDetail(
         "Untitled recipe",
       boardId: row.pin.pinterestBoardId,
       status,
-      imageUrl:
-        row.imageUrl ??
-        row.recipeInstructions?.imageUrl ??
-        getPinImageUrl(row.pin.mediaJson, row.pin.rawJson),
+      imageUrl: resolveRecipeImageSources(
+        row.imageUrl,
+        row.recipeInstructions?.imageUrl,
+        row.pin.mediaJson,
+        row.pin.rawJson,
+      ).imageUrl,
       sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
       latestPagePreviewDataUrl: latestSource?.pagePreviewDataUrl ?? null,
       recipeSummary:
@@ -1445,16 +1316,24 @@ export async function getRecipeParseJobSummaries(): Promise<RecipeParseJobSummar
       where: (table, { eq }) => eq(table.householdId, context.householdId),
       orderBy: (table, { desc: orderDesc }) => [orderDesc(table.createdAt)],
       limit: 12,
-      with: {
-        items: {
-          columns: {
-            status: true,
-          },
-        },
-      },
+      columns: { recipeIdsJson: false, filtersJson: false, workerToken: false },
     });
+    if (jobs.length === 0) return [];
+    const [cancelledRows, requesterNames] = await Promise.all([
+      db.select({ jobId: householdRecipeParseJobItems.jobId, total: count() })
+        .from(householdRecipeParseJobItems)
+        .where(and(
+          inArray(householdRecipeParseJobItems.jobId, jobs.map((job) => job.jobId)),
+          eq(householdRecipeParseJobItems.status, "cancelled"),
+        ))
+        .groupBy(householdRecipeParseJobItems.jobId),
+      getRequesterNames(jobs, context.clerkUserId),
+    ]);
+    const cancelledByJobId = new Map(cancelledRows.map((row) => [row.jobId, row.total]));
 
-    return jobs.map((job) => toRecipeParseJobSummary(job, context.clerkUserId));
+    return jobs.map((job) =>
+      toRecipeParseJobSummary(job, cancelledByJobId.get(job.jobId) ?? 0, context.clerkUserId, requesterNames),
+    );
   } finally {
     await sqlite.close();
   }
@@ -1467,106 +1346,101 @@ export async function getRecipeParseJobDetail(jobId: string): Promise<RecipePars
   try {
     const job = await db.query.householdRecipeParseJobs.findFirst({
       where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.jobId, jobId)),
-      with: {
-        items: {
-          orderBy: (table, { asc: orderAsc }) => [orderAsc(table.position)],
-          with: {
-            recipe: {
-              columns: {
-                recipeId: true,
-                title: true,
-              },
-              with: {
-                pin: {
-                  columns: {
-                    title: true,
-                  },
-                },
-                recipeInstructions: {
-                  columns: {
-                    title: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      columns: { recipeIdsJson: false, filtersJson: false, workerToken: false },
     });
+    if (!job) return null;
 
-    if (!job) {
-      return null;
-    }
+    const [items, requesterNames] = await Promise.all([
+      db.select({
+        jobItemId: householdRecipeParseJobItems.jobItemId,
+        recipeId: householdRecipeParseJobItems.recipeId,
+        title: sql<string>`coalesce(${householdRecipes.title}, ${householdPins.title}, ${householdRecipeInstructions.title}, 'Untitled recipe')`,
+        status: sql<RecipeParseJobDetail["items"][number]["status"]>`${householdRecipeParseJobItems.status}`,
+        attemptCount: householdRecipeParseJobItems.attemptCount,
+        startedAt: householdRecipeParseJobItems.startedAt,
+        completedAt: householdRecipeParseJobItems.completedAt,
+        lastError: householdRecipeParseJobItems.lastError,
+        lastExtractionId: householdRecipeParseJobItems.lastExtractionId,
+      })
+        .from(householdRecipeParseJobItems)
+        .innerJoin(householdRecipes, eq(householdRecipes.recipeId, householdRecipeParseJobItems.recipeId))
+        .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+        .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
+        .where(eq(householdRecipeParseJobItems.jobId, jobId))
+        .orderBy(asc(householdRecipeParseJobItems.position)),
+      getRequesterNames([job], context.clerkUserId),
+    ]);
+    const cancelledRecipes = items.filter((item) => item.status === "cancelled").length;
 
-    const summary = toRecipeParseJobSummary(job, context.clerkUserId);
     return {
-      ...summary,
-      items: job.items.map((item) => ({
-        jobItemId: item.jobItemId,
-        recipeId: item.recipeId,
-        title: item.recipe.title ?? item.recipe.pin.title ?? item.recipe.recipeInstructions?.title ?? "Untitled recipe",
-        status: item.status as RecipeParseJobDetail["items"][number]["status"],
-        attemptCount: item.attemptCount,
-        startedAt: item.startedAt,
-        completedAt: item.completedAt,
-        lastError: item.lastError,
-        lastExtractionId: item.lastExtractionId,
-      })),
+      ...toRecipeParseJobSummary(job, cancelledRecipes, context.clerkUserId, requesterNames),
+      items,
     };
   } finally {
     await sqlite.close();
   }
 }
 
-export async function getBoardSummaries(): Promise<BoardSyncSummary[]> {
+/** Boards saved in this kitchen, without contacting Pinterest or counting pins. */
+export async function getStoredBoards(): Promise<Array<Omit<BoardSyncSummary, "pinCount">>> {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
 
   try {
-    const syncedBoardRows = await db.query.householdBoards
-      .findMany({
-        where: (table, { eq }) => eq(table.householdId, context.householdId),
-        orderBy: (table, { desc: orderDesc }) => [
-          orderDesc(table.lastSyncedAt),
-        ],
-      });
-    const subscriptionRows = await db.query.boardSyncSubscriptions
-      .findMany({
-        where: (table, { eq }) => eq(table.householdId, context.householdId),
-        orderBy: (table, { asc }) => [asc(table.boardName)],
-      });
-    const pinRows = await db.query.householdPins
-      .findMany({
-        where: (table, { eq }) => eq(table.householdId, context.householdId),
-        columns: {
-          pinterestBoardId: true,
-        },
-      });
-
-    const syncedBoardById = new Map(
-      syncedBoardRows.map((board) => [board.pinterestBoardId, board]),
-    );
-
-    return subscriptionRows.map((subscription) => {
-      const syncedBoard = syncedBoardById.get(subscription.pinterestBoardId);
-      return {
-        boardId: subscription.pinterestBoardId,
-        name: syncedBoard?.name ?? subscription.boardName,
-        syncEnabled: subscription.syncEnabled,
-        pinCount: pinRows.filter(
-          (pin) => pin.pinterestBoardId === subscription.pinterestBoardId,
-        ).length,
-        lastSyncedAt: syncedBoard?.lastSyncedAt ?? null,
-      } satisfies BoardSyncSummary;
-    });
+    return await loadStoredBoards(db, context.householdId);
   } finally {
     await sqlite.close();
   }
 }
 
+async function getBoardSummaries(householdId: string): Promise<BoardSyncSummary[]> {
+  const { db, sqlite } = await openDatabase();
+
+  try {
+    const [boards, pinCounts] = await Promise.all([
+      loadStoredBoards(db, householdId),
+      db.select({ boardId: householdPins.pinterestBoardId, total: count() })
+        .from(householdPins)
+        .where(eq(householdPins.householdId, householdId))
+        .groupBy(householdPins.pinterestBoardId),
+    ]);
+    const pinCountByBoardId = new Map(pinCounts.map((row) => [row.boardId, row.total]));
+    return boards.map((board) => ({ ...board, pinCount: pinCountByBoardId.get(board.boardId) ?? 0 }));
+  } finally {
+    await sqlite.close();
+  }
+}
+
+async function loadStoredBoards(db: DatabaseHandle, householdId: string) {
+  const [subscriptions, syncedBoards] = await Promise.all([
+    db.query.boardSyncSubscriptions.findMany({
+      where: (table, { eq }) => eq(table.householdId, householdId),
+      orderBy: (table, { asc }) => [asc(table.boardName)],
+      columns: { pinterestBoardId: true, boardName: true, syncEnabled: true },
+    }),
+    db.select({
+      pinterestBoardId: householdBoards.pinterestBoardId,
+      name: householdBoards.name,
+      lastSyncedAt: householdBoards.lastSyncedAt,
+    }).from(householdBoards).where(eq(householdBoards.householdId, householdId)),
+  ]);
+  const syncedBoardById = new Map(syncedBoards.map((board) => [board.pinterestBoardId, board]));
+
+  return subscriptions.map((subscription) => {
+    const syncedBoard = syncedBoardById.get(subscription.pinterestBoardId);
+    return {
+      boardId: subscription.pinterestBoardId,
+      name: syncedBoard?.name ?? subscription.boardName,
+      syncEnabled: subscription.syncEnabled,
+      lastSyncedAt: syncedBoard?.lastSyncedAt ?? null,
+    };
+  });
+}
+
+/** Contacts Pinterest. Use getStoredBoards when the saved boards are enough. */
 export async function getBoardSyncOptions(): Promise<BoardSyncSummary[]> {
   const context = await requireHouseholdContext();
-  const storedBoards = await getBoardSummaries();
+  const storedBoards = await getBoardSummaries(context.householdId);
   const storedById = new Map(
     storedBoards.map((board) => [board.boardId, board]),
   );
@@ -1608,25 +1482,26 @@ export async function getBoardSyncOptions(): Promise<BoardSyncSummary[]> {
 }
 
 export async function getDashboardSummary(): Promise<DashboardSummary> {
-  const cards = await getFeedPins();
-  const boardSummaries = await getBoardSummaries();
+  const context = await requireHouseholdContext();
+  const { db, sqlite } = await openDatabase();
 
-  return {
-    totalPins: cards.length,
-    totalRecipes: cards.filter((card) => card.status === "recipe_ready").length,
-    pendingRecipes: cards.filter((card) => card.status === "not_extracted")
-      .length,
-    failedRecipes: cards.filter((card) => card.status === "extraction_failed")
-      .length,
-    reviewNeeded: cards.filter((card) => card.status === "needs_review").length,
-    boardsTracked: boardSummaries.length,
-  };
-}
+  try {
+    const [statuses, pendingIngredients] = await Promise.all([
+      getRecipeStatuses(db, context.householdId, activeRecipesOf(context.householdId)),
+      db.$count(householdRecipeIngredients, pendingIngredientReviewsOf(context.householdId)),
+    ]);
+    const totals = new Map<string, number>();
+    for (const { status } of statuses.values()) totals.set(status, (totals.get(status) ?? 0) + 1);
 
-export async function getLatestIssues(limit = 8) {
-  return (await getRecipeOpsList())
-    .filter((item) => item.status !== "recipe_ready")
-    .slice(0, limit);
+    return {
+      pendingRecipes: totals.get("not_extracted") ?? 0,
+      failedRecipes: totals.get("extraction_failed") ?? 0,
+      reviewNeeded: totals.get("needs_review") ?? 0,
+      pendingIngredients,
+    };
+  } finally {
+    await sqlite.close();
+  }
 }
 
 export async function getRecipeHouseholdPinId(
@@ -1659,30 +1534,19 @@ export async function getHouseholdMembersView(): Promise<
 > {
   const context = await requireHouseholdContext();
   const members = await listHouseholdMembers(context.householdId);
-  const client = await clerkClient();
+  const users = await getClerkUsersByIds(members.map((member) => member.clerkUserId));
 
-  const memberProfiles = await Promise.all(
-    members.map(async (member) => {
-      try {
-        const user = await client.users.getUser(member.clerkUserId);
-        return {
-          name: formatReviewerName(user.firstName, user.lastName, user.username),
-          imageUrl: user.imageUrl ?? null,
-        };
-      } catch {
-        return { name: "Kitchen cook", imageUrl: null };
-      }
-    }),
-  );
-
-  return members.map((member, index) => ({
-    clerkUserId: member.clerkUserId,
-    name: memberProfiles[index].name,
-    imageUrl: memberProfiles[index].imageUrl,
-    role: member.role as "owner" | "member",
-    joinedAt: member.joinedAt,
-    isCurrentUser: member.clerkUserId === context.clerkUserId,
-  }));
+  return members.map((member) => {
+    const user = users.get(member.clerkUserId);
+    return {
+      clerkUserId: member.clerkUserId,
+      name: user?.displayName ?? "Kitchen cook",
+      imageUrl: user?.imageUrl ?? null,
+      role: member.role as "owner" | "member",
+      joinedAt: member.joinedAt,
+      isCurrentUser: member.clerkUserId === context.clerkUserId,
+    };
+  });
 }
 
 export async function getHouseholdCookRatingsView(): Promise<
@@ -1695,28 +1559,19 @@ export async function getHouseholdCookRatingsView(): Promise<
   ]);
 
   try {
-    const reviews = await database.db.query.householdRecipeReviews.findMany({
-      where: (table, { eq }) => eq(table.householdId, context.householdId),
-      columns: {
-        reviewedByClerkUserId: true,
-        ratingValue: true,
-      },
-    });
-    const ratingsByCook = new Map<string, { total: number; count: number }>();
-
-    for (const review of reviews) {
-      if (!review.reviewedByClerkUserId) {
-        continue;
-      }
-
-      const current = ratingsByCook.get(review.reviewedByClerkUserId) ?? {
-        total: 0,
-        count: 0,
-      };
-      current.total += review.ratingValue;
-      current.count += 1;
-      ratingsByCook.set(review.reviewedByClerkUserId, current);
-    }
+    const rows = await database.db
+      .select({
+        clerkUserId: householdRecipeReviews.reviewedByClerkUserId,
+        total: sum(householdRecipeReviews.ratingValue).mapWith(Number),
+        count: count(),
+      })
+      .from(householdRecipeReviews)
+      .where(and(
+        eq(householdRecipeReviews.householdId, context.householdId),
+        isNotNull(householdRecipeReviews.reviewedByClerkUserId),
+      ))
+      .groupBy(householdRecipeReviews.reviewedByClerkUserId);
+    const ratingsByCook = new Map(rows.map((row) => [row.clerkUserId, row]));
 
     return members.map((member) => {
       const ratings = ratingsByCook.get(member.clerkUserId);
@@ -1724,9 +1579,7 @@ export async function getHouseholdCookRatingsView(): Promise<
       return {
         ...member,
         ratingCount: ratings?.count ?? 0,
-        averageRating: ratings
-          ? Math.round((ratings.total / ratings.count) * 10) / 10
-          : null,
+        averageRating: ratings ? toAverageRating(ratings.total, ratings.count) : null,
       };
     });
   } finally {
@@ -1749,19 +1602,6 @@ export async function getLatestInvite() {
           ),
         orderBy: (table, { desc: orderDesc }) => [orderDesc(table.createdAt)],
       });
-  } finally {
-    await sqlite.close();
-  }
-}
-
-export async function getCanonicalIngredientOptions(): Promise<
-  CanonicalIngredientOption[]
-> {
-  const context = await requireHouseholdContext();
-  const { db, sqlite } = await openDatabase();
-
-  try {
-    return await getCanonicalIngredientOptionsForHousehold(db, context.householdId);
   } finally {
     await sqlite.close();
   }
@@ -1800,14 +1640,24 @@ export async function getIngredientCatalog(
     const totalCount = await db.$count(householdCanonicalIngredients, where);
     const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / normalizedPageSize);
     const currentPage = totalPages === 0 ? 1 : Math.min(Math.max(Math.trunc(page) || 1, 1), totalPages);
-    const rows = await db.query.householdCanonicalIngredients.findMany({
-      where,
+    // The relational API rewrites columns inside a raw EXISTS to the wrong
+    // table, so matching IDs come from a plain select.
+    const matches = await db
+      .select({ id: householdCanonicalIngredients.canonicalIngredientId })
+      .from(householdCanonicalIngredients)
+      .where(where)
+      .orderBy(asc(householdCanonicalIngredients.displayName))
+      .limit(normalizedPageSize)
+      .offset((currentPage - 1) * normalizedPageSize);
+    const ids = matches.map((row) => row.id);
+    const rows = ids.length === 0 ? [] : await db.query.householdCanonicalIngredients.findMany({
+      where: (table, { inArray }) => inArray(table.canonicalIngredientId, ids),
       orderBy: (table, { asc }) => [asc(table.displayName)],
-      limit: normalizedPageSize,
-      offset: (currentPage - 1) * normalizedPageSize,
-      with: { parentCanonicalIngredient: true, aliases: true },
+      with: {
+        parentCanonicalIngredient: { columns: { displayName: true } },
+        aliases: { columns: { aliasText: true } },
+      },
     });
-    const ids = rows.map((row) => row.canonicalIngredientId);
     const usageRows = ids.length === 0
       ? []
       : await db.all<{ canonicalIngredientId: string; count: number }>(sql`
@@ -1832,16 +1682,22 @@ export async function getIngredientCatalog(
   } finally { await sqlite.close(); }
 }
 
-export async function searchCanonicalIngredients(query: string, limit = 12): Promise<CanonicalIngredientOption[]> {
+export async function searchCanonicalIngredients(
+  query: string,
+  { limit = 12, kind }: { limit?: number; kind?: "family" } = {},
+): Promise<CanonicalIngredientOption[]> {
   const context = await requireHouseholdContext();
+  const normalizedQuery = query.trim().slice(0, 100);
+  if (!normalizedQuery) return [];
   const { db, sqlite } = await openDatabase();
   try {
-    const normalizedQuery = query.trim().slice(0, 100);
-    if (!normalizedQuery) return [];
     const searchPattern = `%${normalizedQuery}%`;
-    const rows = await db.query.householdCanonicalIngredients.findMany({
-      where: and(
+    const matches = await db
+      .select({ id: householdCanonicalIngredients.canonicalIngredientId })
+      .from(householdCanonicalIngredients)
+      .where(and(
         eq(householdCanonicalIngredients.householdId, context.householdId),
+        kind ? eq(householdCanonicalIngredients.ingredientKind, kind) : undefined,
         sql`(
           ${householdCanonicalIngredients.displayName} LIKE ${searchPattern} COLLATE NOCASE
           OR EXISTS (
@@ -1851,10 +1707,14 @@ export async function searchCanonicalIngredients(query: string, limit = 12): Pro
               AND ${householdIngredientAliases.aliasText} LIKE ${searchPattern} COLLATE NOCASE
           )
         )`,
-      ),
+      ))
+      .orderBy(asc(householdCanonicalIngredients.displayName))
+      .limit(Math.min(Math.max(Math.trunc(limit) || 12, 1), 20));
+    if (matches.length === 0) return [];
+    const rows = await db.query.householdCanonicalIngredients.findMany({
+      where: (table, { inArray }) => inArray(table.canonicalIngredientId, matches.map((row) => row.id)),
       orderBy: (table, { asc }) => [asc(table.displayName)],
-      limit: Math.min(Math.max(Math.trunc(limit) || 12, 1), 20),
-      with: { parentCanonicalIngredient: true },
+      with: { parentCanonicalIngredient: { columns: { displayName: true } } },
     });
     return rows.map((ingredient) => ({
       canonicalIngredientId: ingredient.canonicalIngredientId,
@@ -1880,9 +1740,7 @@ export async function getIngredientReviewQueue(
       ? Math.min(Math.max(pageSize, 1), 100)
       : 20;
     const reviewWhere = and(
-      eq(householdRecipeIngredients.householdId, context.householdId),
-      eq(householdRecipeIngredients.normalizationStatus, "needs_review"),
-      eq(householdRecipeIngredients.reviewDisposition, "pending"),
+      pendingIngredientReviewsOf(context.householdId),
       recipeId ? eq(householdRecipeIngredients.recipeId, recipeId) : undefined,
     );
     const totalCount = await db.$count(householdRecipeIngredients, reviewWhere);
@@ -1909,10 +1767,12 @@ export async function getIngredientReviewQueue(
             orderBy: (table, { asc }) => [asc(table.position)],
           },
           recipeInstructions: {
+            columns: { title: true, canonicalUrl: true },
             with: {
               recipe: {
+                columns: { title: true },
                 with: {
-                  pin: true,
+                  pin: { columns: { title: true, link: true } },
                 },
               },
             },
@@ -1920,16 +1780,15 @@ export async function getIngredientReviewQueue(
         },
       });
 
-    const occurrenceCountByPhrase = new Map<string, number>();
-
-    for (const ingredient of rows) {
-      const key =
-        ingredient.normalizedIngredientPhrase ?? ingredient.originalText;
-      occurrenceCountByPhrase.set(
-        key,
-        (occurrenceCountByPhrase.get(key) ?? 0) + 1,
-      );
-    }
+    const phraseKey = sql<string>`coalesce(${householdRecipeIngredients.normalizedIngredientPhrase}, ${householdRecipeIngredients.originalText})`;
+    const pagePhrases = [...new Set(rows.map((row) => row.normalizedIngredientPhrase ?? row.originalText))];
+    const occurrenceRows = pagePhrases.length === 0
+      ? []
+      : await db.select({ phrase: phraseKey, total: count() })
+        .from(householdRecipeIngredients)
+        .where(and(pendingIngredientReviewsOf(context.householdId), inArray(phraseKey, pagePhrases)))
+        .groupBy(phraseKey);
+    const occurrenceCountByPhrase = new Map(occurrenceRows.map((row) => [row.phrase, row.total]));
 
     const items = rows.map((ingredient) => {
       const aiSuggestions = parseIngredientReviewSuggestions(
@@ -2010,139 +1869,234 @@ export async function getIngredientReviewQueue(
   }
 }
 
-function toFeedCard(row: RecipeGraph, subscriptionTier: "free" | "premium") {
-  const latestExtraction = row.pin.recipeExtractions[0];
-  const ingredientText = row.recipeInstructions?.ingredients
-    .map((ingredient) =>
-      [
-        ingredient.ingredientText ?? ingredient.originalText,
-        ingredient.canonicalIngredient?.displayName,
-        parseJsonArray(ingredient.attributesJson).join(" "),
-      ]
-        .filter(Boolean)
-        .join(" "),
-    )
-    .join(" ");
-  const aggregate = getRecipeReviewAggregate(row.reviews);
-  const imageSources = getPinImageSources(row.pin.mediaJson, row.pin.rawJson);
-
-  return {
-    recipeId: row.recipeId,
-    pinId: row.pin.pinterestPinId,
-    title:
-      row.title ??
-      row.pin.title ??
-      row.recipeInstructions?.title ??
-      "Untitled recipe",
-    imageUrl:
-      row.imageUrl ??
-      row.recipeInstructions?.imageUrl ??
-      imageSources.imageUrl,
-    previewImageUrl:
-      imageSources.previewImageUrl !== imageSources.imageUrl
-        ? imageSources.previewImageUrl
-        : null,
-    dominantColor: row.pin.dominantColor,
-    destinationHref: resolveFeedCardHref({
-      recipeId: row.recipeId,
-      pinId: row.pin.pinterestPinId,
-      subscriptionTier,
-      fallbackUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
-    }),
-    siteName: row.recipeInstructions?.siteName ?? null,
-    status: derivePinStatus({
-      removedAt: row.removedAt,
-      hasRecipe: Boolean(row.recipeInstructions),
-      latestExtractionStatus: latestExtraction?.status,
-      latestExtractionLowConfidence: latestExtraction?.lowConfidence,
-      ingredientReviewCount: getIngredientReviewCount(
-        row.recipeInstructions?.ingredients,
-      ),
-    }),
-    hasRecipe: Boolean(row.recipeInstructions),
-    averageRating: aggregate.averageRating,
-    reviewCount: aggregate.reviewCount,
-    searchText: [
-      row.title,
-      row.description,
-      row.pin.title,
-      row.pin.description,
-      row.recipeInstructions?.title,
-      row.recipeInstructions?.description,
-      row.recipeInstructions?.siteName,
-      row.pin.link,
-      ingredientText,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase(),
-    pin: row.pin,
-  };
-}
-
-async function prepareFeedCards({
-  rows,
-  householdId,
-  db,
-  searchText,
-  filters,
-  subscriptionTier,
-}: {
-  rows: RecipeGraph[];
-  householdId: string;
-  db: DatabaseHandle;
-  searchText?: string;
-  filters: FeedFilters;
-  subscriptionTier: "free" | "premium";
-}) {
-  const normalizedQuery = searchText
-    ? normalizeIngredientKey(searchText)
-    : "";
-  const ingredientQuery = normalizedQuery
-    ? await resolveIngredientSearchQuery(db, householdId, normalizedQuery)
-    : null;
+async function getRandomFeedOrder(db: DatabaseHandle, householdId: string, seed: string): Promise<FeedOrderRow[]> {
+  const rows = await db
+    .select({ recipeId: householdRecipes.recipeId })
+    .from(householdRecipes)
+    .where(activeRecipesOf(householdId));
 
   return rows
-    .map((row) => {
-      const card = toFeedCard(row, subscriptionTier);
-      const searchMatches = getFeedSearchMatches(
-        row,
-        normalizedQuery,
-        ingredientQuery,
-      );
+    .sort((left, right) => compareRandomFeedOrder(seed, left.recipeId, right.recipeId))
+    .map(({ recipeId }) => ({
+      recipeId,
+      updatedAt: "",
+      averageRating: null,
+      searchMatchTier: getBestSearchMatchTier([]),
+      searchMatches: [],
+    }));
+}
 
-      return {
-        ...card,
-        searchMatches,
-        searchMatchTier: getBestSearchMatchTier(searchMatches),
-        hasCalendarEntry: row.events.length > 0,
-        updatedAt: row.pin.updatedAt ?? "",
-      };
+async function getSortedFeedOrder(
+  db: DatabaseHandle,
+  { householdId, searchText, tagId, filters, isContinuation }: {
+    householdId: string;
+    searchText?: string;
+    tagId?: string;
+    filters: FeedFilters;
+    isContinuation: boolean;
+  },
+): Promise<FeedOrderRow[]> {
+  const normalizedQuery = searchText ? normalizeIngredientKey(searchText) : "";
+  const where = and(
+    activeRecipesOf(householdId),
+    tagId
+      ? inArray(
+          householdRecipes.recipeId,
+          db.select({ recipeId: recipeTagMemberships.recipeId })
+            .from(recipeTagMemberships)
+            .where(and(eq(recipeTagMemberships.householdId, householdId), eq(recipeTagMemberships.tagId, tagId))),
+        )
+      : undefined,
+  );
+  const [candidates, ratings, eatenRecipeIds, statuses] = await Promise.all([
+    normalizedQuery
+      ? searchFeedRecipes(db, householdId, where, normalizedQuery, isContinuation)
+      : listFeedRecipes(db, where),
+    getRatingAggregates(db, householdId),
+    filters.calendar === "all" ? null : getEatenRecipeIds(db, householdId),
+    filters.readyOnly ? getRecipeStatuses(db, householdId, where) : null,
+  ]);
+
+  return candidates
+    .map((candidate) => ({
+      ...candidate,
+      averageRating: ratings.get(candidate.recipeId)?.averageRating ?? null,
+      searchMatchTier: getBestSearchMatchTier(candidate.searchMatches),
+    }))
+    .filter(({ recipeId, averageRating }) => {
+      if (filters.rating === "rated" && averageRating === null) return false;
+      if (filters.rating === "unrated" && averageRating !== null) return false;
+      if (filters.minRating !== null && (averageRating === null || averageRating < filters.minRating)) return false;
+      if (filters.maxRating !== null && (averageRating === null || averageRating > filters.maxRating)) return false;
+      if (eatenRecipeIds && eatenRecipeIds.has(recipeId) !== (filters.calendar === "eaten")) return false;
+      if (statuses && statuses.get(recipeId)?.status !== "recipe_ready") return false;
+      return true;
     })
-    .filter(
-      (row) =>
-        !normalizedQuery ||
-        row.searchMatches.length > 0,
-    )
-    .filter((row) => matchesFeedFilters(row, filters))
     .sort(compareFeedRows);
 }
 
-function matchesFeedFilters(row: FeedCardRow, filters: FeedFilters) {
-  const isRated = row.averageRating !== null;
-  const averageRating = row.averageRating;
-  if (filters.rating === "rated" && !isRated) return false;
-  if (filters.rating === "unrated" && isRated) return false;
-  if (filters.minRating !== null && (averageRating === null || averageRating < filters.minRating)) return false;
-  if (filters.maxRating !== null && (averageRating === null || averageRating > filters.maxRating)) return false;
-  if (filters.calendar === "eaten" && !row.hasCalendarEntry) return false;
-  if (filters.calendar === "not_eaten" && row.hasCalendarEntry) return false;
-  if (filters.readyOnly && row.status !== "recipe_ready") return false;
+type FeedCandidate = Pick<FeedOrderRow, "recipeId" | "updatedAt" | "searchMatches">;
 
-  return true;
+async function listFeedRecipes(db: DatabaseHandle, where: SQL | undefined): Promise<FeedCandidate[]> {
+  const rows = await db
+    .select({ recipeId: householdRecipes.recipeId, updatedAt: householdPins.updatedAt })
+    .from(householdRecipes)
+    .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+    .where(where);
+  return rows.map((row) => ({ ...row, searchMatches: [] }));
 }
 
-function compareFeedRows(left: FeedCardRow, right: FeedCardRow) {
+type FeedSearchRow = {
+  title: string | null;
+  description: string | null;
+  pinTitle: string | null;
+  pinDescription: string | null;
+  link: string | null;
+  instructionsTitle: string | null;
+  instructionsDescription: string | null;
+  siteName: string | null;
+  canonicalUrl: string | null;
+  ingredients: Array<{
+    originalText: string;
+    ingredientText: string | null;
+    canonicalIngredientId: string | null;
+    canonicalName: string | null;
+    attributesJson: string | null;
+  }>;
+};
+
+async function searchFeedRecipes(
+  db: DatabaseHandle,
+  householdId: string,
+  where: SQL | undefined,
+  normalizedQuery: string,
+  isContinuation: boolean,
+): Promise<FeedCandidate[]> {
+  const [recipes, ingredients, canonicalIngredients] = await Promise.all([
+    db.select({
+      recipeId: householdRecipes.recipeId,
+      updatedAt: householdPins.updatedAt,
+      title: householdRecipes.title,
+      description: householdRecipes.description,
+      pinTitle: householdPins.title,
+      pinDescription: householdPins.description,
+      link: householdPins.link,
+      instructionsTitle: householdRecipeInstructions.title,
+      instructionsDescription: householdRecipeInstructions.description,
+      siteName: householdRecipeInstructions.siteName,
+      canonicalUrl: householdRecipeInstructions.canonicalUrl,
+    })
+      .from(householdRecipes)
+      .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+      .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
+      .where(where),
+    db.select({
+      recipeId: householdRecipeIngredients.recipeId,
+      originalText: householdRecipeIngredients.originalText,
+      ingredientText: householdRecipeIngredients.ingredientText,
+      canonicalIngredientId: householdRecipeIngredients.canonicalIngredientId,
+      attributesJson: householdRecipeIngredients.attributesJson,
+    })
+      .from(householdRecipeIngredients)
+      .where(eq(householdRecipeIngredients.householdId, householdId))
+      .orderBy(asc(householdRecipeIngredients.position)),
+    db.select({
+      id: householdCanonicalIngredients.canonicalIngredientId,
+      displayName: householdCanonicalIngredients.displayName,
+    })
+      .from(householdCanonicalIngredients)
+      .where(eq(householdCanonicalIngredients.householdId, householdId)),
+  ]);
+  const ingredientQuery = ingredients.length === 0
+    ? null
+    : await getIngredientSearchQuery(db, householdId, normalizedQuery, isContinuation);
+  const canonicalNameById = new Map(canonicalIngredients.map((row) => [row.id, row.displayName]));
+  const ingredientsByRecipeId = new Map<string, FeedSearchRow["ingredients"]>();
+  for (const { recipeId, ...ingredient } of ingredients) {
+    const recipeIngredients = ingredientsByRecipeId.get(recipeId) ?? [];
+    recipeIngredients.push({
+      ...ingredient,
+      canonicalName: canonicalNameById.get(ingredient.canonicalIngredientId ?? "") ?? null,
+    });
+    ingredientsByRecipeId.set(recipeId, recipeIngredients);
+  }
+
+  return recipes
+    .map((recipe) => ({
+      recipeId: recipe.recipeId,
+      updatedAt: recipe.updatedAt,
+      searchMatches: getFeedSearchMatches(
+        { ...recipe, ingredients: ingredientsByRecipeId.get(recipe.recipeId) ?? [] },
+        normalizedQuery,
+        ingredientQuery,
+      ),
+    }))
+    .filter((recipe) => recipe.searchMatches.length > 0);
+}
+
+const INGREDIENT_QUERY_TTL_MS = 60_000;
+const MAX_CACHED_INGREDIENT_QUERIES = 200;
+const ingredientQueryCache = new Map<string, { expiresAt: number; value: IngredientSearchQuery }>();
+
+/** Resolving a query re-checks the whole default catalog, so later pages of a search reuse the first page's answer. */
+async function getIngredientSearchQuery(
+  db: DatabaseHandle,
+  householdId: string,
+  normalizedQuery: string,
+  isContinuation: boolean,
+) {
+  const key = `${householdId}:${normalizedQuery}`;
+  const cached = ingredientQueryCache.get(key);
+  if (isContinuation && cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const value = await resolveIngredientSearchQuery(db, householdId, normalizedQuery);
+  if (ingredientQueryCache.size >= MAX_CACHED_INGREDIENT_QUERIES) ingredientQueryCache.clear();
+  ingredientQueryCache.set(key, { expiresAt: Date.now() + INGREDIENT_QUERY_TTL_MS, value });
+  return value;
+}
+
+async function getEatenRecipeIds(db: DatabaseHandle, householdId: string) {
+  const rows = await db
+    .selectDistinct({ recipeId: householdRecipeEvents.recipeId })
+    .from(householdRecipeEvents)
+    .where(eq(householdRecipeEvents.householdId, householdId));
+  return new Set(rows.map((row) => row.recipeId));
+}
+
+async function loadFeedCards(db: DatabaseHandle, householdId: string, pageRows: FeedOrderRow[]): Promise<FeedPinCard[]> {
+  if (pageRows.length === 0) return [];
+  const recipeIds = pageRows.map((row) => row.recipeId);
+  const where = inArray(householdRecipes.recipeId, recipeIds);
+  const [recipes, statuses, ratings] = await Promise.all([
+    selectRecipeSummaries(db, where),
+    getRecipeStatuses(db, householdId, where, recipeIds),
+    getRatingAggregates(db, householdId, recipeIds),
+  ]);
+  const images = await resolveSummaryImages(db, recipes);
+  const recipeById = new Map(recipes.map((recipe) => [recipe.recipeId, recipe]));
+
+  return pageRows.flatMap(({ recipeId, searchMatches }) => {
+    const recipe = recipeById.get(recipeId);
+    const state = statuses.get(recipeId);
+    if (!recipe || !state) return [];
+    return [{
+      recipeId,
+      pinId: recipe.pinterestPinId,
+      title: getSummaryTitle(recipe),
+      imageUrl: images.get(recipeId)?.imageUrl ?? null,
+      previewImageUrl: images.get(recipeId)?.previewImageUrl ?? null,
+      dominantColor: recipe.dominantColor,
+      destinationHref: `/recipe/${recipeId}`,
+      siteName: recipe.siteName,
+      status: state.status,
+      hasRecipe: state.hasRecipe,
+      ...(ratings.get(recipeId) ?? UNRATED),
+      searchMatches,
+    }];
+  });
+}
+
+function compareFeedRows(left: FeedOrderRow, right: FeedOrderRow) {
   if (left.searchMatchTier !== right.searchMatchTier) {
     return left.searchMatchTier - right.searchMatchTier;
   }
@@ -2165,13 +2119,9 @@ function compareFeedRows(left: FeedCardRow, right: FeedCardRow) {
   return right.recipeId.localeCompare(left.recipeId);
 }
 
-function sortFeedCardsRandomly(cards: FeedCardRow[], seed: string) {
-  return [...cards].sort((left, right) => {
-    const scoreDifference = getSeededFeedScore(seed, left.recipeId)
-      - getSeededFeedScore(seed, right.recipeId);
-
-    return scoreDifference || left.recipeId.localeCompare(right.recipeId);
-  });
+function compareRandomFeedOrder(seed: string, leftRecipeId: string, rightRecipeId: string) {
+  return getSeededFeedScore(seed, leftRecipeId) - getSeededFeedScore(seed, rightRecipeId)
+    || leftRecipeId.localeCompare(rightRecipeId);
 }
 
 function getSeededFeedScore(seed: string, recipeId: string) {
@@ -2186,7 +2136,7 @@ function getSeededFeedScore(seed: string, recipeId: string) {
   return hash >>> 0;
 }
 
-function encodeFeedCursor(row: FeedCardRow, randomSeed: string | null) {
+function encodeFeedCursor(row: FeedOrderRow, randomSeed: string | null) {
   return Buffer.from(
     JSON.stringify({
       searchMatchTier: row.searchMatchTier,
@@ -2215,11 +2165,11 @@ function toRecipeParseJobSummary(
     cancelRequestedAt: string | null;
     lastHeartbeatAt: string | null;
     lastError: string | null;
-    items: Array<{ status: string }>;
   },
+  cancelledRecipes: number,
   currentClerkUserId: string,
+  requesterNames: Map<string, string>,
 ): RecipeParseJobSummary {
-  const cancelledRecipes = job.items.filter((item) => item.status === "cancelled").length;
   const attemptedRecipes = job.processedRecipes;
   const needsResume = job.status !== "completed"
     && job.status !== "cancelled"
@@ -2235,7 +2185,7 @@ function toRecipeParseJobSummary(
   return {
     jobId: job.jobId,
     status: job.status as RecipeParseJobSummary["status"],
-    requestedByLabel: job.requestedByClerkUserId === currentClerkUserId ? "You" : job.requestedByClerkUserId,
+    requestedByLabel: job.requestedByClerkUserId === currentClerkUserId ? "You" : getReviewerName(job.requestedByClerkUserId, requesterNames),
     totalRecipes: job.totalRecipes,
     processedRecipes: job.processedRecipes,
     succeededRecipes: job.succeededRecipes,
@@ -2262,6 +2212,13 @@ function toRecipeParseJobSummary(
     canCancel: job.status === "queued" || job.status === "running" || job.status === "cancelling",
     canResume: needsResume,
   };
+}
+
+async function getRequesterNames(jobs: Array<{ requestedByClerkUserId: string }>, currentClerkUserId: string) {
+  const otherIds = jobs.map((job) => job.requestedByClerkUserId).filter((id) => id !== currentClerkUserId);
+  if (otherIds.length === 0) return new Map<string, string>();
+  const users = await getClerkUsersByIds(otherIds);
+  return new Map([...users].map(([id, user]) => [id, user.displayName]));
 }
 
 function describeRecipeParseJobPhase(input: {
@@ -2364,7 +2321,7 @@ function decodeFeedCursor(cursor: string | null | undefined): FeedCursor | null 
 }
 
 function isAfterCursor(
-  row: FeedCardRow,
+  row: FeedOrderRow,
   cursor: FeedCursor,
 ) {
   if (row.searchMatchTier !== cursor.searchMatchTier) {
@@ -2388,29 +2345,12 @@ function isAfterCursor(
   return row.recipeId.localeCompare(cursor.recipeId) < 0;
 }
 
-function matchesCursor(
-  row: FeedCardRow,
-  cursor: FeedCursor,
-) {
-  return (
-    row.searchMatchTier === cursor.searchMatchTier
-    && row.averageRating === cursor.averageRating
-    && row.updatedAt === cursor.updatedAt
-    && row.recipeId === cursor.recipeId
-  );
-}
-
 export async function getRecipeTags(): Promise<RecipeTagView[]> {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
 
   try {
-    await ensureSavedForLaterTag(db, context.householdId);
-    const rows = await db.query.recipeTags.findMany({
-      where: (table, { eq }) => eq(table.householdId, context.householdId),
-      orderBy: (table, { asc }) => [asc(table.name)],
-    });
-    return rows.map((tag) => ({ tagId: tag.tagId, name: tag.name }));
+    return (await loadRecipeTags(db, context.householdId)).map((tag) => ({ tagId: tag.tagId, name: tag.name }));
   } finally {
     await sqlite.close();
   }
@@ -2421,42 +2361,64 @@ export async function getRecipeTagCollections(): Promise<RecipeTagCollectionView
   const { db, sqlite } = await openDatabase();
 
   try {
-    await ensureSavedForLaterTag(db, context.householdId);
-    const tags = await db.query.recipeTags.findMany({
-      where: (table, { eq }) => eq(table.householdId, context.householdId),
-      orderBy: (table, { asc }) => [asc(table.name)],
-      with: {
-        memberships: {
-          with: {
-            recipe: {
-              with: { pin: true, recipeInstructions: true },
-            },
-          },
-        },
-      },
+    const tags = await loadRecipeTags(db, context.householdId);
+    const ranked = db
+      .select({
+        tagId: recipeTagMemberships.tagId,
+        recipeId: recipeTagMemberships.recipeId,
+        total: sql<number>`count(*) OVER (PARTITION BY ${recipeTagMemberships.tagId})`.as("total"),
+        position: sql<number>`row_number() OVER (PARTITION BY ${recipeTagMemberships.tagId} ORDER BY ${householdRecipes.updatedAt} DESC)`.as("position"),
+      })
+      .from(recipeTagMemberships)
+      .innerJoin(householdRecipes, eq(householdRecipes.recipeId, recipeTagMemberships.recipeId))
+      .where(and(eq(recipeTagMemberships.householdId, context.householdId), isNull(householdRecipes.removedAt)))
+      .as("ranked");
+    const previewRows = await db.select().from(ranked)
+      .where(lte(ranked.position, TAG_PREVIEW_COUNT))
+      .orderBy(asc(ranked.position));
+    const recipes = previewRows.length === 0
+      ? []
+      : await selectRecipeSummaries(db, inArray(householdRecipes.recipeId, [...new Set(previewRows.map((row) => row.recipeId))]));
+    const images = await resolveSummaryImages(db, recipes);
+    const colorByRecipeId = new Map(recipes.map((recipe) => [recipe.recipeId, recipe.dominantColor]));
+
+    return tags.map((tag) => {
+      const previews = previewRows.filter((row) => row.tagId === tag.tagId);
+      return {
+        tagId: tag.tagId,
+        name: tag.name,
+        recipeCount: previews[0]?.total ?? 0,
+        previewRecipes: previews.map(({ recipeId }) => ({
+          recipeId,
+          imageUrl: images.get(recipeId)?.imageUrl ?? null,
+          previewImageUrl: images.get(recipeId)?.previewImageUrl ?? null,
+          dominantColor: colorByRecipeId.get(recipeId) ?? null,
+        })),
+      };
     });
-    return tags.map((tag) => ({
-      tagId: tag.tagId,
-      name: tag.name,
-      recipeCount: tag.memberships.length,
-      previewRecipes: tag.memberships
-        .sort((left, right) => right.recipe.updatedAt.localeCompare(left.recipe.updatedAt))
-        .slice(0, 5)
-        .map(({ recipe }) => {
-          const images = resolveRecipeImageSources(recipe.imageUrl, recipe.recipeInstructions?.imageUrl, recipe.pin.mediaJson, recipe.pin.rawJson);
-          return { recipeId: recipe.recipeId, imageUrl: images.imageUrl, previewImageUrl: images.previewImageUrl, dominantColor: recipe.pin.dominantColor };
-        }),
-    }));
   } finally {
     await sqlite.close();
   }
+}
+
+/** Creates or renames the built-in collection only when the list shows it is needed. */
+async function loadRecipeTags(db: DatabaseHandle, householdId: string) {
+  const load = async () => await db.query.recipeTags.findMany({
+    where: (table, { eq }) => eq(table.householdId, householdId),
+    orderBy: (table, { asc }) => [asc(table.name)],
+  });
+  const tags = await load();
+  const names = new Set(tags.map((tag) => tag.normalizedName));
+  if (names.has(SAVE_FOR_LATER_TAG_NORMALIZED_NAME) && !names.has(LEGACY_SAVE_FOR_LATER_TAG_NORMALIZED_NAME)) return tags;
+
+  await ensureSavedForLaterTag(db, householdId);
+  return await load();
 }
 
 export async function getRecipeTag(tagId: string): Promise<RecipeTagView | null> {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
   try {
-    await ensureSavedForLaterTag(db, context.householdId);
     const tag = await db.query.recipeTags.findFirst({
       where: (table, { and, eq }) => and(eq(table.tagId, tagId), eq(table.householdId, context.householdId)),
     });
@@ -2464,57 +2426,6 @@ export async function getRecipeTag(tagId: string): Promise<RecipeTagView | null>
   } finally {
     await sqlite.close();
   }
-}
-
-async function getFeedRecipeRows(db: DatabaseHandle, householdId: string, tagId?: string) {
-  return await db.query.householdRecipes
-    .findMany({
-      where: (table, { and, eq }) => and(
-        eq(table.householdId, householdId),
-        isNull(table.removedAt),
-        tagId
-          ? sql`${table.recipeId} IN (
-              SELECT "feed_tag_membership"."recipe_id"
-              FROM "recipe_tag_memberships" AS "feed_tag_membership"
-              WHERE "feed_tag_membership"."household_id" = ${householdId}
-                AND "feed_tag_membership"."tag_id" = ${tagId}
-            )`
-          : undefined,
-      ),
-      with: {
-        pin: {
-          with: {
-            recipeExtractions: {
-              orderBy: (table, { desc: orderDesc }) => [
-                orderDesc(table.createdAt),
-              ],
-            },
-          },
-        },
-        recipeInstructions: {
-          with: {
-            ingredients: {
-              orderBy: (table, { asc }) => [asc(table.position)],
-              with: {
-                canonicalIngredient: true,
-                measurements: { orderBy: (table, { asc }) => [asc(table.position)] },
-              },
-            },
-          },
-        },
-        reviews: {
-          columns: {
-            reviewId: true,
-            ratingValue: true,
-          },
-        },
-        events: {
-          columns: {
-            eventId: true,
-          },
-        },
-      },
-    });
 }
 
 function getIngredientReviewCount(
@@ -2549,9 +2460,9 @@ function describeExtractionSummary(
 }
 
 function getFeedSearchMatches(
-  row: RecipeGraph,
+  row: FeedSearchRow,
   normalizedQuery: string,
-  ingredientQuery: Awaited<ReturnType<typeof resolveIngredientSearchQuery>>,
+  ingredientQuery: IngredientSearchQuery,
 ): FeedSearchMatch[] {
   if (!normalizedQuery) {
     return [];
@@ -2573,7 +2484,7 @@ function getFeedSearchMatches(
     }
   };
 
-  if (matchesPhrase([row.title, row.pin.title, row.recipeInstructions?.title])) {
+  if (matchesPhrase([row.title, row.pinTitle, row.instructionsTitle])) {
     addMatch({
       tier: 1,
       field: "title",
@@ -2582,10 +2493,10 @@ function getFeedSearchMatches(
     });
   }
 
-  for (const ingredient of row.recipeInstructions?.ingredients ?? []) {
+  for (const ingredient of row.ingredients) {
     const ingredientLabel =
       ingredient.ingredientText ??
-      ingredient.canonicalIngredient?.displayName ??
+      ingredient.canonicalName ??
       ingredient.originalText;
     const attributeMatch = ingredientQuery?.attributes.every((attribute) =>
       parseJsonArray(ingredient.attributesJson).includes(attribute),
@@ -2617,7 +2528,7 @@ function getFeedSearchMatches(
     const hasExactIngredientText = matchesPhrase([
       ingredient.originalText,
       ingredient.ingredientText,
-      ingredient.canonicalIngredient?.displayName,
+      ingredient.canonicalName,
     ]);
     if (
       hasExactIngredientText ||
@@ -2642,15 +2553,15 @@ function getFeedSearchMatches(
     }
   }
 
-  if (matchesPhrase([row.description, row.pin.description, row.recipeInstructions?.description])) {
+  if (matchesPhrase([row.description, row.pinDescription, row.instructionsDescription])) {
     addMatch({ tier: 4, field: "description", matchedText: null, relatedText: null });
   }
 
-  if (matchesPhrase([row.recipeInstructions?.siteName])) {
+  if (matchesPhrase([row.siteName])) {
     addMatch({ tier: 4, field: "site", matchedText: null, relatedText: null });
   }
 
-  if (matchesPhrase([row.pin.link, row.recipeInstructions?.canonicalUrl])) {
+  if (matchesPhrase([row.link, row.canonicalUrl])) {
     addMatch({ tier: 4, field: "website", matchedText: null, relatedText: null });
   }
 
@@ -2682,32 +2593,23 @@ function getRecipeReviewAggregate(
     };
   }
 
-  const total = reviews.reduce((sum, review) => sum + review.ratingValue, 0);
-
   return {
-    averageRating: Math.round((total / reviews.length) * 10) / 10,
+    averageRating: toAverageRating(reviews.reduce((total, review) => total + review.ratingValue, 0), reviews.length),
     reviewCount: reviews.length,
   };
 }
 
+function toAverageRating(total: number, reviewCount: number) {
+  return Math.round((total / reviewCount) * 10) / 10;
+}
+
 async function getReviewerNameMap(householdId: string) {
   const members = await listHouseholdMembers(householdId);
-  const client = await clerkClient();
-  const entries = await Promise.all(
-    members.map(async (member) => {
-      try {
-        const user = await client.users.getUser(member.clerkUserId);
-        return [
-          member.clerkUserId,
-          formatReviewerName(user.firstName, user.lastName, user.username),
-        ] as const;
-      } catch {
-        return [member.clerkUserId, "Kitchen cook"] as const;
-      }
-    }),
-  );
-
-  return new Map(entries);
+  const users = await getClerkUsersByIds(members.map((member) => member.clerkUserId));
+  return new Map(members.map((member) => [
+    member.clerkUserId,
+    users.get(member.clerkUserId)?.displayName ?? "Kitchen cook",
+  ]));
 }
 
 function toRecipeReviewView(
@@ -2787,25 +2689,19 @@ function parseVersionIngredientLines(value: string): string[] {
 
 function versionNumberForReview(
   recipeVersionId: string | null,
-  versions: Array<{ recipeVersionId: string; versionNumber: number }>,
+  versions: RecipeVersionRecord[],
 ) {
   return versions.find((version) => version.recipeVersionId === recipeVersionId)?.versionNumber ?? 1;
 }
 
-function toRecipeVersionViews(
-  versions: Array<{ recipeVersionId: string; versionNumber: number; ingredientsJson: string; note: string | null; createdAt: string }>,
-  currentIngredients: string[],
-): RecipeVersionView[] {
-  const records = versions.length > 0
-    ? versions
-    : [{ recipeVersionId: null, versionNumber: 1, ingredientsJson: JSON.stringify(currentIngredients), note: "Original recipe", createdAt: "" }];
+function toRecipeVersionViews(records: RecipeVersionRecord[]): RecipeVersionView[] {
   return records.map((version, index) => {
     const ingredients = parseVersionIngredientLines(version.ingredientsJson);
     const prior = index > 0 ? parseVersionIngredientLines(records[index - 1].ingredientsJson) : [];
     return {
       recipeVersionId: version.recipeVersionId,
       versionNumber: version.versionNumber,
-      createdAt: version.createdAt || null,
+      createdAt: version.createdAt,
       note: version.note,
       isPrimary: index === records.length - 1,
       ingredients,
@@ -2844,6 +2740,7 @@ function toRecipeHistoryEventView(
     review: {
       reviewId: string;
       recipeId: string;
+      recipeVersionId: string | null;
       eventId: string | null;
       reviewedByClerkUserId: string | null;
       ratingValue: number;
@@ -2854,6 +2751,8 @@ function toRecipeHistoryEventView(
   },
   reviewerNames: Map<string, string>,
   context: Awaited<ReturnType<typeof requireHouseholdContext>>,
+  today: string,
+  versionNumbers: Map<string, number>,
 ): RecipeHistoryEventView {
   const recipeTitle =
     event.recipe.title ??
@@ -2884,9 +2783,9 @@ function toRecipeHistoryEventView(
         event.recipe,
         reviewerNames,
         context,
+        versionNumbers.get(event.review.recipeVersionId ?? "") ?? 1,
       )
     : null;
-  const today = getTodayDayString();
 
   return {
     eventId: event.eventId,
@@ -2916,10 +2815,6 @@ function compareReviewsByDate(left: RecipeReviewView, right: RecipeReviewView) {
   }
 
   return right.reviewId.localeCompare(left.reviewId);
-}
-
-function buildMonthStart(month: string) {
-  return `${month}-01`;
 }
 
 function canManageReview(
@@ -2966,24 +2861,6 @@ function getReviewerName(
   }
 
   return reviewerNames.get(reviewerClerkUserId) ?? "Kitchen cook";
-}
-
-function formatReviewerName(
-  firstName: string | null,
-  lastName: string | null,
-  username: string | null,
-) {
-  const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
-
-  if (fullName) {
-    return fullName;
-  }
-
-  if (username?.trim()) {
-    return username.trim();
-  }
-
-  return `Kitchen cook`;
 }
 
 function toIngredientStatus(
@@ -3049,4 +2926,287 @@ function isIngredientReviewSuggestion(
     typeof confidence === "number" &&
     typeof reason === "string"
   );
+}
+
+const TAG_PREVIEW_COUNT = 5;
+const UNRATED = { averageRating: null, reviewCount: 0 };
+
+function activeRecipesOf(householdId: string) {
+  return and(eq(householdRecipes.householdId, householdId), isNull(householdRecipes.removedAt));
+}
+
+function pendingIngredientReviewsOf(householdId: string) {
+  return and(
+    eq(householdRecipeIngredients.householdId, householdId),
+    eq(householdRecipeIngredients.normalizationStatus, "needs_review"),
+    eq(householdRecipeIngredients.reviewDisposition, "pending"),
+  );
+}
+
+type RecipeSummaryRow = Awaited<ReturnType<typeof selectRecipeSummaries>>[number];
+
+/** The narrow columns shared by every recipe list. Avoids payloads and raw Pinterest JSON. */
+async function selectRecipeSummaries(db: DatabaseHandle, where: SQL | undefined) {
+  return await db.select({
+    recipeId: householdRecipes.recipeId,
+    title: householdRecipes.title,
+    imageUrl: householdRecipes.imageUrl,
+    isFlagged: householdRecipes.isFlagged,
+    updatedAt: householdRecipes.updatedAt,
+    pinId: householdPins.pinId,
+    pinterestPinId: householdPins.pinterestPinId,
+    pinterestBoardId: householdPins.pinterestBoardId,
+    pinTitle: householdPins.title,
+    link: householdPins.link,
+    dominantColor: householdPins.dominantColor,
+    mediaJson: householdPins.mediaJson,
+    instructionsTitle: householdRecipeInstructions.title,
+    instructionsImageUrl: householdRecipeInstructions.imageUrl,
+    siteName: householdRecipeInstructions.siteName,
+    canonicalUrl: householdRecipeInstructions.canonicalUrl,
+  })
+    .from(householdRecipes)
+    .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+    .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
+    .where(where);
+}
+
+function getSummaryTitle(recipe: RecipeSummaryRow) {
+  return recipe.title ?? recipe.pinTitle ?? recipe.instructionsTitle ?? "Untitled recipe";
+}
+
+/** Reads raw Pinterest JSON only for pins whose media holds no image. */
+async function resolveSummaryImages(db: DatabaseHandle, recipes: RecipeSummaryRow[]) {
+  const pinIds = recipes
+    .filter((recipe) => getPinImageSources(recipe.mediaJson, null).imageUrl === null)
+    .map((recipe) => recipe.pinId);
+  const rawRows = pinIds.length === 0
+    ? []
+    : await db.select({ pinId: householdPins.pinId, rawJson: householdPins.rawJson })
+      .from(householdPins)
+      .where(inArray(householdPins.pinId, pinIds));
+  const rawJsonByPinId = new Map(rawRows.map((row) => [row.pinId, row.rawJson]));
+
+  return new Map(recipes.map((recipe) => [
+    recipe.recipeId,
+    resolveRecipeImageSources(
+      recipe.imageUrl,
+      recipe.instructionsImageUrl,
+      recipe.mediaJson,
+      rawJsonByPinId.get(recipe.pinId),
+    ),
+  ]));
+}
+
+async function getRatingAggregates(db: DatabaseHandle, householdId: string, recipeIds?: string[]) {
+  const rows = await db
+    .select({
+      recipeId: householdRecipeReviews.recipeId,
+      total: sum(householdRecipeReviews.ratingValue).mapWith(Number),
+      reviewCount: count(),
+    })
+    .from(householdRecipeReviews)
+    .where(recipeIds
+      ? inArray(householdRecipeReviews.recipeId, recipeIds)
+      : eq(householdRecipeReviews.householdId, householdId))
+    .groupBy(householdRecipeReviews.recipeId);
+  return new Map(rows.map((row) => [
+    row.recipeId,
+    { averageRating: toAverageRating(row.total, row.reviewCount), reviewCount: row.reviewCount },
+  ]));
+}
+
+async function getRecipeStatuses(
+  db: DatabaseHandle,
+  householdId: string,
+  where: SQL | undefined,
+  recipeIds?: string[],
+) {
+  const [rows, reviewRows] = await Promise.all([
+    db.select({
+      recipeId: householdRecipes.recipeId,
+      removedAt: householdRecipes.removedAt,
+      instructionsRecipeId: householdRecipeInstructions.recipeId,
+      extractionStatus: householdRecipeExtractions.status,
+      lowConfidence: householdRecipeExtractions.lowConfidence,
+      failureReason: householdRecipeExtractions.failureReason,
+      warningsJson: householdRecipeExtractions.warningsJson,
+    })
+      .from(householdRecipes)
+      .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
+      .leftJoin(householdRecipeExtractions, sql`${householdRecipeExtractions.extractionId} = (
+        SELECT latest.extraction_id FROM household_recipe_extractions AS latest
+        WHERE latest.pin_id = ${householdRecipes.pinId}
+        ORDER BY latest.created_at DESC LIMIT 1
+      )`)
+      .where(where),
+    db.select({ recipeId: householdRecipeIngredients.recipeId, total: count() })
+      .from(householdRecipeIngredients)
+      .where(and(
+        eq(householdRecipeIngredients.householdId, householdId),
+        eq(householdRecipeIngredients.normalizationStatus, "needs_review"),
+        recipeIds ? inArray(householdRecipeIngredients.recipeId, recipeIds) : undefined,
+      ))
+      .groupBy(householdRecipeIngredients.recipeId),
+  ]);
+  const reviewCountByRecipeId = new Map(reviewRows.map((row) => [row.recipeId, row.total]));
+
+  return new Map(rows.map(({ recipeId, removedAt, instructionsRecipeId, ...extraction }) => {
+    const hasRecipe = instructionsRecipeId !== null;
+    const ingredientReviewCount = reviewCountByRecipeId.get(recipeId) ?? 0;
+    const status = derivePinStatus({
+      removedAt,
+      hasRecipe,
+      latestExtractionStatus: extraction.extractionStatus,
+      latestExtractionLowConfidence: extraction.lowConfidence,
+      ingredientReviewCount,
+    });
+    return [recipeId, { ...extraction, hasRecipe, ingredientReviewCount, status }] as const;
+  }));
+}
+
+async function getVersionNumbers(db: DatabaseHandle, versionIds: string[]) {
+  if (versionIds.length === 0) return new Map<string, number>();
+  const rows = await db.query.householdRecipeVersions.findMany({
+    where: (table, { inArray }) => inArray(table.recipeVersionId, versionIds),
+    columns: { recipeVersionId: true, versionNumber: true },
+  });
+  return new Map(rows.map((row) => [row.recipeVersionId, row.versionNumber]));
+}
+
+type RecipeContent = Omit<PublicRecipeDetailView, "recipeId" | "previewImageUrl">;
+type RecipeVersionRecord = {
+  recipeVersionId: string | null;
+  versionNumber: number;
+  ingredientsJson: string;
+  snapshotJson: string;
+  note: string | null;
+  createdAt: string;
+};
+type RecipeContentRow = {
+  title: string | null;
+  description: string | null;
+  imageUrl: string | null;
+  createdAt: string;
+  pin: {
+    title: string | null;
+    description: string | null;
+    link: string | null;
+    dominantColor: string | null;
+    mediaJson: string | null;
+    rawJson: string;
+  };
+  recipeInstructions: {
+    title: string | null;
+    description: string | null;
+    imageUrl: string | null;
+    canonicalUrl: string | null;
+    yieldText: string | null;
+    prepTime: string | null;
+    cookTime: string | null;
+    totalTime: string | null;
+    ingredients: Array<{
+      ingredientId: string;
+      originalText: string;
+      amountText: string | null;
+      amountValue: number | null;
+      amountMaxValue: number | null;
+      unit: string | null;
+      ingredientText: string | null;
+      notes: string | null;
+      canonicalIngredientId: string | null;
+      canonicalIngredient: { displayName: string } | null;
+      attributesJson: string | null;
+      normalizationStatus: string;
+      measurements: Array<{
+        ingredientMeasurementId: string;
+        amountText: string;
+        amountValue: number | null;
+        amountMaxValue: number | null;
+        unit: string;
+      }>;
+    }>;
+    steps: Array<{ stepId: string; section: string | null; text: string }>;
+  } | null;
+};
+
+function toRecipeContent(row: RecipeContentRow): RecipeContent {
+  const instructions = row.recipeInstructions;
+  return {
+    title: row.title ?? row.pin.title ?? instructions?.title ?? "Untitled recipe",
+    description: row.description ?? row.pin.description ?? instructions?.description ?? null,
+    imageUrl: resolveRecipeImageSources(row.imageUrl, instructions?.imageUrl, row.pin.mediaJson, row.pin.rawJson).imageUrl,
+    sourceUrl: instructions?.canonicalUrl ?? row.pin.link,
+    dominantColor: row.pin.dominantColor,
+    yieldText: instructions?.yieldText ?? null,
+    prepTime: instructions?.prepTime ?? null,
+    cookTime: instructions?.cookTime ?? null,
+    totalTime: instructions?.totalTime ?? null,
+    ingredients: instructions?.ingredients.map((ingredient) => ({
+      id: ingredient.ingredientId,
+      originalText: ingredient.originalText,
+      displayText: ingredient.originalText,
+      measurements: ingredient.measurements.map(({ ingredientMeasurementId, amountText, amountValue, amountMaxValue, unit }) => ({
+        id: ingredientMeasurementId, amountText, amountValue, amountMaxValue, unit,
+      })),
+      amount: ingredient.amountText,
+      amountValue: ingredient.amountValue,
+      amountMaxValue: ingredient.amountMaxValue,
+      unit: ingredient.unit,
+      parsedText: ingredient.ingredientText,
+      notes: ingredient.notes,
+      canonicalIngredientId: ingredient.canonicalIngredientId,
+      canonicalName: ingredient.canonicalIngredient?.displayName ?? null,
+      attributes: parseJsonArray(ingredient.attributesJson),
+      normalizationStatus: toIngredientStatus(ingredient.normalizationStatus),
+    })) ?? [],
+    steps: instructions?.steps.map((step) => ({ id: step.stepId, section: step.section, text: step.text })) ?? [],
+  };
+}
+
+function parseRecipeSnapshot(value: string): RecipeContent | null {
+  const snapshot = parseJsonRecord(value) as Partial<RecipeContent> | null;
+  return snapshot && typeof snapshot.title === "string" && Array.isArray(snapshot.ingredients) && Array.isArray(snapshot.steps)
+    ? snapshot as RecipeContent
+    : null;
+}
+
+function isEmptyRecipeContent(content: Pick<RecipeContent, "ingredients" | "steps">) {
+  return content.ingredients.length === 0 && content.steps.length === 0;
+}
+
+/**
+ * Recipes without saved versions are implicitly version 1. Opening a recipe
+ * before it was parsed used to save an empty version 1, so that row also
+ * shows the live content once there is some.
+ */
+function withLiveContent(
+  row: RecipeContentRow,
+  content: RecipeContent,
+  versions: RecipeVersionRecord[],
+): RecipeVersionRecord[] {
+  const live = {
+    ingredientsJson: JSON.stringify(content.ingredients.map((ingredient) => ingredient.originalText)),
+    snapshotJson: JSON.stringify(content),
+  };
+  if (versions.length === 0) {
+    return [{ ...live, recipeVersionId: null, versionNumber: 1, note: "Original recipe", createdAt: row.createdAt }];
+  }
+  if (isEmptyRecipeContent(content)) return versions;
+  return versions.map((version) => {
+    const snapshot = version.versionNumber === 1 ? parseRecipeSnapshot(version.snapshotJson) : null;
+    return snapshot && isEmptyRecipeContent(snapshot) ? { ...version, ...live } : version;
+  });
+}
+
+/**
+ * Keyed by ingredient ID, because a re-parse replaces the ingredients a
+ * version was saved from. Versions without a snapshot only have a list of lines.
+ */
+function getVersionIngredientText(version: RecipeVersionRecord, ingredients: RecipeContent["ingredients"]) {
+  const snapshot = parseRecipeSnapshot(version.snapshotJson);
+  if (snapshot) return new Map(snapshot.ingredients.map((ingredient) => [ingredient.id, ingredient.originalText]));
+
+  const lines = parseJsonArray(version.ingredientsJson);
+  return new Map(lines.length === ingredients.length ? ingredients.map((ingredient, index) => [ingredient.id, lines[index]]) : []);
 }

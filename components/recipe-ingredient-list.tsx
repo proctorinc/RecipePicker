@@ -1,8 +1,7 @@
 "use client";
 
 import { AlertTriangle } from "lucide-react";
-import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -24,6 +23,7 @@ type IngredientListProps = {
   recipeId?: string;
   recipeTitle?: string;
   sourceUrl?: string | null;
+  canReview?: boolean;
 };
 
 export function RecipeIngredientList({
@@ -31,13 +31,12 @@ export function RecipeIngredientList({
   recipeId,
   recipeTitle,
   sourceUrl,
+  canReview = false,
 }: IngredientListProps) {
   const [multiplier, setMultiplier] = useState<1 | 2 | 3>(1);
   const [reviewingIngredient, setReviewingIngredient] = useState<
     IngredientListProps["ingredients"][number] | null
   >(null);
-  const router = useRouter();
-  const [, startTransition] = useTransition();
 
   const reviewItem: IngredientReviewItemView | null =
     reviewingIngredient && recipeId && recipeTitle
@@ -99,7 +98,7 @@ export function RecipeIngredientList({
       </p>
       <ul className="space-y-3">
         {ingredients.map((ingredient) => {
-          const needsReview = ingredient.normalizationStatus === "needs_review";
+          const needsReview = canReview && ingredient.normalizationStatus === "needs_review";
           return (
             <li
               key={ingredient.id}
@@ -152,10 +151,7 @@ export function RecipeIngredientList({
         onOpenChange={(open) => {
           if (!open) setReviewingIngredient(null);
         }}
-        onDone={() => {
-          setReviewingIngredient(null);
-          startTransition(() => router.refresh());
-        }}
+        onDone={() => setReviewingIngredient(null)}
       />
     </div>
   );

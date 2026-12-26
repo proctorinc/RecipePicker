@@ -17,7 +17,6 @@ export type FeedPinCard = {
   siteName: string | null;
   status: PinStatus;
   hasRecipe: boolean;
-  searchText: string;
   searchMatches: FeedSearchMatch[];
   averageRating: number | null;
   reviewCount: number;
@@ -41,6 +40,8 @@ export type FeedPinsPage = {
   items: FeedPinCard[];
   nextCursor: string | null;
   hasMore: boolean;
+  /** Server time in ms when this data was read, so the client can tell which copy is newer. */
+  generatedAt: number;
 };
 
 export type RecipeTagView = {
@@ -132,28 +133,7 @@ export type RecipeDetailView = {
     name: string | null;
     sourceType: "board" | "section";
   }>;
-  pin: {
-    link: string | null;
-    householdId: string;
-    createdAt: string | null;
-    updatedAt: string;
-    pinterestBoardId: string;
-    boardId: string;
-    description: string | null;
-    rawJson: string;
-    pinId: string;
-    pinterestPinId: string;
-    boardSectionId: string | null;
-    title: string | null;
-    altText: string | null;
-    dominantColor: string | null;
-    note: string | null;
-    parentPinId: string | null;
-    mediaJson: string | null;
-    mediaSourceJson: string | null;
-    creatorJson: string | null;
-    boardOwnerJson: string | null;
-  };
+  pin: { pinterestPinId: string };
   title: string;
   imageUrl: string | null;
   previewImageUrl: string | null;
@@ -227,17 +207,6 @@ export type PublicRecipeVersionDetailView = PublicRecipeDetailView & {
   householdName: string;
   versionNumber: number;
   latestVersionNumber: number;
-};
-
-export type RecipeFolderTreeNode = {
-  folderId: string;
-  name: string | null;
-  parentFolderId: string | null;
-  sourceType: "board" | "section";
-  pinterestBoardId: string;
-  pinterestSectionId: string | null;
-  recipeCount: number;
-  children: RecipeFolderTreeNode[];
 };
 
 export type CanonicalIngredientOption = {
@@ -517,12 +486,10 @@ export type RecipeOpsDetail = {
 };
 
 export type DashboardSummary = {
-  totalPins: number;
-  totalRecipes: number;
   pendingRecipes: number;
   failedRecipes: number;
   reviewNeeded: number;
-  boardsTracked: number;
+  pendingIngredients: number;
 };
 
 export type HouseholdMemberView = {
@@ -542,6 +509,8 @@ export type HouseholdCookRatingView = HouseholdMemberView & {
 export type RecipeHistoryPageView = {
   month: string;
   monthLabel: string;
+  /** Today in the kitchen's time zone, as YYYY-MM-DD. */
+  today: string;
   previousMonth: string;
   nextMonth: string;
   days: RecipeHistoryDayView[];

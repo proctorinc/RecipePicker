@@ -3,7 +3,9 @@ import { revalidatePath } from "next/cache";
 import {
   isAuthenticationError,
   isAuthorizationError,
-} from "@/lib/server/logger";
+  isUserFacingError,
+} from "@/lib/server/errors";
+import { logError } from "@/lib/server/logger";
 
 export function toErrorState(error: unknown, fallback: string) {
   if (isAuthenticationError(error)) {
@@ -17,11 +19,12 @@ export function toErrorState(error: unknown, fallback: string) {
     };
   }
 
-  if (error instanceof Error) {
-    return { status: "error" as const, message: `${fallback} ${error.message}` };
+  if (isUserFacingError(error)) {
+    return { status: "error" as const, message: error.message };
   }
 
-  return { status: "error" as const, message: fallback };
+  logError("action.unexpected_error", error);
+  return { status: "error" as const, message: `${fallback} Please try again.` };
 }
 
 export function toOptionalString(value: FormDataEntryValue | null): string | null {

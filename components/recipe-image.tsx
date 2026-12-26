@@ -3,6 +3,7 @@
 import Image, { type ImageProps } from "next/image";
 import { useEffect, useRef, useState } from "react";
 
+import { canOptimizeImage } from "@/lib/image-hosts";
 import { cn } from "@/lib/utils";
 
 type RecipeImageProps = Omit<ImageProps, "src" | "alt" | "onLoad" | "onError"> & {
@@ -27,6 +28,7 @@ export function RecipeImage({
   onError,
   ...props
 }: RecipeImageProps) {
+  const unoptimized = props.unoptimized ?? !canOptimizeImage(src);
   const [isLoaded, setIsLoaded] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [hasFailed, setHasFailed] = useState(false);
@@ -70,6 +72,8 @@ export function RecipeImage({
         <Image
           {...props}
           src={previewSrc}
+          unoptimized
+          referrerPolicy="no-referrer"
           alt=""
           aria-hidden="true"
           className={cn(
@@ -85,6 +89,8 @@ export function RecipeImage({
         key={retryAttempt}
         src={src}
         alt={alt}
+        unoptimized={unoptimized}
+        referrerPolicy={unoptimized ? "no-referrer" : props.referrerPolicy}
         onLoad={(event) => {
           setIsLoaded(true);
           onLoad?.(event);

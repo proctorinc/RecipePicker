@@ -2,13 +2,11 @@
 
 import {
   useActionState,
-  useEffect,
   useRef,
   useState,
   useTransition,
 } from "react";
 import { Camera, Loader2, Pencil, Soup } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -21,11 +19,13 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useActionResult } from "@/components/use-action-result";
 import {
   updateKitchenNameAction,
   uploadKitchenLogoAction,
 } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
+import { downscaleImageFile } from "@/lib/client-image";
 
 const initialState: ActionState = { status: "idle", message: "" };
 
@@ -36,34 +36,31 @@ export function KitchenSettingsForm({
   name: string;
   logoUrl: string | null;
 }) {
-  const [state, nameAction] = useActionState(
+  const [state, nameAction, isSavingName] = useActionState(
     updateKitchenNameAction,
     initialState,
   );
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
   const [isUploading, startUpload] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const router = useRouter();
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
       setIsNameDialogOpen(false);
-      router.refresh();
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [router, state]);
+  });
 
   function uploadLogo(file: File | null) {
     if (!file) return;
-    const formData = new FormData();
-    formData.set("logo", file);
     startUpload(async () => {
+      const formData = new FormData();
+      formData.set("logo", await downscaleImageFile(file));
       const result = await uploadKitchenLogoAction(formData);
       if (result.status === "success") {
         toast.success(result.message);
-        router.refresh();
       } else {
         toast.error(result.message);
       }
@@ -129,7 +126,7 @@ export function KitchenSettingsForm({
             <div>
               <label
                 htmlFor="kitchen-name"
-                className="mb-2 text-sm font-medium hidden"
+                className="sr-only"
               >
                 Kitchen name
               </label>
@@ -142,7 +139,7 @@ export function KitchenSettingsForm({
                 autoFocus
               />
             </div>
-            <Button type="submit">Save</Button>
+            <Button type="submit" disabled={isSavingName}>{isSavingName ? "Saving..." : "Save"}</Button>
           </form>
         </DialogContent>
       </Dialog>

@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -25,6 +26,8 @@ const AppRouteTransitionContext =
   createContext<AppRouteTransitionContextValue | null>(null);
 
 const INDICATOR_DELAY_MS = 120;
+/** Releases the link if a navigation fails or redirects back to the same page. */
+const NAVIGATION_TIMEOUT_MS = 10_000;
 const FALLBACK_CONTEXT: AppRouteTransitionContextValue = {
   isNavigating: false,
   pendingHref: null,
@@ -42,29 +45,22 @@ export function AppRouteTransitionProvider({
   const searchParams = useSearchParams();
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   const [shouldShowIndicator, setShouldShowIndicator] = useState(false);
-  const timerRef = useRef<number | null>(null);
+  const timersRef = useRef<number[]>([]);
   const currentUrl = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ""}`;
 
-  useEffect(() => {
-    if (!pendingHref) {
-      return;
-    }
-
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-
+  const clearNavigation = useCallback(() => {
+    for (const timer of timersRef.current) window.clearTimeout(timer);
+    timersRef.current = [];
     setPendingHref(null);
     setShouldShowIndicator(false);
-  }, [currentUrl, pendingHref]);
+  }, []);
+
+  useEffect(() => clearNavigation, [clearNavigation, currentUrl]);
 
   useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
+    window.addEventListener("pageshow", clearNavigation);
+    return () => window.removeEventListener("pageshow", clearNavigation);
+  }, [clearNavigation]);
 
   const value = useMemo<AppRouteTransitionContextValue>(
     () => ({
@@ -72,30 +68,20 @@ export function AppRouteTransitionProvider({
       pendingHref,
       shouldShowIndicator,
       startNavigation(href: string) {
-        if (href === currentUrl || href === pendingHref) {
+        if (href === pendingHref || toComparableUrl(href) === toComparableUrl(currentUrl)) {
           return;
         }
 
-        if (timerRef.current !== null) {
-          window.clearTimeout(timerRef.current);
-        }
-
+        clearNavigation();
         setPendingHref(href);
-        setShouldShowIndicator(false);
-        timerRef.current = window.setTimeout(() => {
-          setShouldShowIndicator(true);
-        }, INDICATOR_DELAY_MS);
+        timersRef.current = [
+          window.setTimeout(() => setShouldShowIndicator(true), INDICATOR_DELAY_MS),
+          window.setTimeout(clearNavigation, NAVIGATION_TIMEOUT_MS),
+        ];
       },
-      clearNavigation() {
-        if (timerRef.current !== null) {
-          window.clearTimeout(timerRef.current);
-        }
-
-        setPendingHref(null);
-        setShouldShowIndicator(false);
-      },
+      clearNavigation,
     }),
-    [currentUrl, pendingHref, shouldShowIndicator],
+    [clearNavigation, currentUrl, pendingHref, shouldShowIndicator],
   );
 
   return (
@@ -103,6 +89,11 @@ export function AppRouteTransitionProvider({
       {children}
     </AppRouteTransitionContext.Provider>
   );
+}
+
+function toComparableUrl(href: string) {
+  const url = new URL(href, window.location.href);
+  return `${url.origin}${url.pathname}?${url.searchParams.toString()}`;
 }
 
 export function useAppRouteTransition() {

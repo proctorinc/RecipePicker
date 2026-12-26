@@ -59,8 +59,6 @@ async function withTestDatabase(
   setNodeEnv("development");
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "food-picker-sync-"));
   const sqlitePath = path.join(tempDir, "sync.sqlite");
-  const seededSqlitePath = path.join(process.cwd(), "data", "db.sqlite");
-  fs.copyFileSync(seededSqlitePath, sqlitePath);
   process.env.SQLITE_PATH = sqlitePath;
 
   try {

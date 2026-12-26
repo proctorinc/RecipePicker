@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
-import { useFormStatus } from "react-dom";
+import { useActionState, useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import {
@@ -10,6 +9,7 @@ import {
   updateRecipeReviewAction,
 } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
+import { downscaleImageFile } from "@/lib/client-image";
 import type { RecipeReviewView } from "@/types/view-models";
 import { formatDay, getTodayDayString } from "@/lib/utils";
 import { StarRating } from "@/components/star-rating";
@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useActionResult } from "@/components/use-action-result";
 
 const initialActionState: ActionState = {
   status: "idle",
@@ -62,7 +63,7 @@ export function RecipeReviewDialog({
   onSuccess,
 }: RecipeReviewDialogProps) {
   const action = review ? updateRecipeReviewAction : createRecipeReviewAction;
-  const [state, formAction] = useActionState(action, initialActionState);
+  const [state, formAction, isSaving] = useActionState(action, initialActionState);
   const defaultRating = useMemo(
     () => review?.ratingValue ?? initialRating ?? 3.5,
     [initialRating, review?.ratingValue],
@@ -73,7 +74,10 @@ export function RecipeReviewDialog({
   const dateIncluded = Boolean(eatenOn) || Boolean(eventId);
   const [note, setNote] = useState(review?.note ?? "");
   const [removeImage, setRemoveImage] = useState(false);
-  const [selectedImageName, setSelectedImageName] = useState("");
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [isPreparing, startTransition] = useTransition();
+  const pending = isPreparing || isSaving;
+  const openDatePickerRef = useRef(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
@@ -86,35 +90,43 @@ export function RecipeReviewDialog({
     setEatenOn(defaultEatenOn);
     setNote(review?.note ?? "");
     setRemoveImage(false);
-    setSelectedImageName("");
+    setSelectedImage(null);
     if (imageInputRef.current) imageInputRef.current.value = "";
   }, [defaultEatenOn, defaultRating, open, review?.note]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
       onOpenChange(false);
       onSuccess?.();
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [onOpenChange, onSuccess, state]);
+  });
 
   useEffect(() => {
-    if (!open || !dateIncluded || !allowDateEditing) {
-      return;
-    }
+    if (!dateIncluded || !openDatePickerRef.current) return;
+    openDatePickerRef.current = false;
 
-    const input = dateInputRef.current;
-    if (!input) {
-      return;
+    dateInputRef.current?.focus();
+    try {
+      dateInputRef.current?.showPicker?.();
+    } catch {
+      // Browsers may refuse to open the picker; the focused field still works.
     }
+  }, [dateIncluded]);
 
-    input.focus();
-    if (typeof input.showPicker === "function") {
-      input.showPicker();
-    }
-  }, [allowDateEditing, dateIncluded, open]);
+  // Submitted by hand so React does not reset the form: after a failed save the
+  // chosen photo is still attached.
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const formData = new FormData(event.currentTarget);
+    startTransition(async () => {
+      if (selectedImage) formData.set("image", await downscaleImageFile(selectedImage));
+      startTransition(() => formAction(formData));
+    });
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -140,7 +152,7 @@ export function RecipeReviewDialog({
             You can still resume the review after
           </p>
         </div>
-        <form action={formAction} className="space-y-5">
+        <form onSubmit={submit} className="space-y-5">
           <input type="hidden" name="recipeId" value={recipeId} />
           {eventId ? <input type="hidden" name="eventId" value={eventId} /> : null}
           {review ? (
@@ -167,6 +179,7 @@ export function RecipeReviewDialog({
               </span>
               {allowDateEditing ? (
                 <div className="flex gap-3">
+                  {!dateIncluded ? <input type="hidden" name="eatenOn" value="" /> : null}
                   {dateIncluded ? (
                     <Input
                       ref={dateInputRef}
@@ -183,7 +196,10 @@ export function RecipeReviewDialog({
                       type="button"
                       variant="outline"
                       className="w-1/2"
-                      onClick={() => setEatenOn(todayDate())}
+                      onClick={() => {
+                        openDatePickerRef.current = true;
+                        setEatenOn(getTodayDayString());
+                      }}
                     >
                       Add a date
                     </Button>
@@ -227,7 +243,7 @@ export function RecipeReviewDialog({
               <p className="text-sm font-medium text-foreground">Photo</p>
               <p className="text-xs text-muted-foreground">Optional — take one now or choose one from your library.</p>
             </div>
-            {review?.imageUrl && !removeImage && !selectedImageName ? (
+            {review?.imageUrl && !removeImage && !selectedImage ? (
               <div className="overflow-hidden rounded-[20px] border border-border/60 bg-secondary/20">
                 {/* Review photos are trusted public Blob URLs. */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -237,17 +253,16 @@ export function RecipeReviewDialog({
             <Input
               ref={imageInputRef}
               type="file"
-              name="image"
               accept="image/jpeg,image/png,image/webp"
-              capture="environment"
+              aria-label="Review photo"
               onChange={(event) => {
                 const file = event.target.files?.[0] ?? null;
-                setSelectedImageName(file?.name ?? "");
+                setSelectedImage(file);
                 if (file) setRemoveImage(false);
               }}
             />
-            {selectedImageName ? <p className="text-xs text-muted-foreground">Selected: {selectedImageName}</p> : null}
-            {review?.imageUrl && !selectedImageName && !removeImage ? (
+            {selectedImage ? <p className="text-xs text-muted-foreground">Selected: {selectedImage.name}</p> : null}
+            {review?.imageUrl && !selectedImage && !removeImage ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -276,27 +291,13 @@ export function RecipeReviewDialog({
               >
                 {dismissLabel}
               </Button>
-              <ReviewSubmitButton>
-                {review ? "Save changes" : "Save review"}
-              </ReviewSubmitButton>
+              <Button type="submit" disabled={pending}>
+                {pending ? "Saving..." : review ? "Save changes" : "Save review"}
+              </Button>
             </div>
           </div>
         </form>
       </DialogContent>
     </Dialog>
   );
-}
-
-function ReviewSubmitButton({ children }: { children: string }) {
-  const { pending } = useFormStatus();
-
-  return (
-    <Button type="submit" disabled={pending}>
-      {pending ? "Saving..." : children}
-    </Button>
-  );
-}
-
-function todayDate() {
-  return new Date().toISOString().slice(0, 10);
 }

@@ -2,13 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import BetterSqlite3 from "better-sqlite3";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as schema from "@/lib/server/db";
 import {
   householdBoards,
   householdRecipeIngredients,
@@ -21,29 +17,18 @@ import {
   recipeTagMemberships,
   recipeTags,
 } from "@/lib/server/db";
+import { createDatabase, type DatabaseClient } from "@/src/db/client";
+import { applyMigrations } from "@/src/db/migrations";
 
 const {
-  mockGetCurrentUserAccess,
   mockOpenDatabase,
   mockRequireHouseholdContext,
 } = vi.hoisted(
   () => ({
-    mockGetCurrentUserAccess: vi.fn(),
     mockOpenDatabase: vi.fn(),
     mockRequireHouseholdContext: vi.fn(),
   }),
 );
-
-vi.mock("@/lib/server/access", async () => {
-  const actual = await vi.importActual<typeof import("@/lib/server/access")>(
-    "@/lib/server/access",
-  );
-
-  return {
-    ...actual,
-    getCurrentUserAccess: mockGetCurrentUserAccess,
-  };
-});
 
 vi.mock("@/lib/server/auth", () => ({
   listHouseholdMembers: vi.fn(),
@@ -66,24 +51,12 @@ import { normalizeIngredientForHousehold } from "@/lib/server/ingredient-normali
 
 let tempDir: string;
 let sqlitePath: string;
-let originalNodeEnv: string | undefined;
-
-function setNodeEnv(value: string | undefined) {
-  if (value === undefined) {
-    delete process.env.NODE_ENV;
-    return;
-  }
-
-  process.env.NODE_ENV = value;
-}
 
 beforeEach(async () => {
-  originalNodeEnv = process.env.NODE_ENV;
-  setNodeEnv("development");
+  vi.stubEnv("NODE_ENV", "development");
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "food-picker-feed-"));
   sqlitePath = path.join(tempDir, "test.sqlite");
   process.env.SQLITE_PATH = sqlitePath;
-  mockGetCurrentUserAccess.mockResolvedValue({ subscriptionTier: "free" });
   mockOpenDatabase.mockImplementation(async (pathOverride?: string) =>
     createTestDatabaseHandle(pathOverride ?? sqlitePath),
   );
@@ -146,10 +119,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  setNodeEnv(originalNodeEnv);
+  vi.unstubAllEnvs();
   delete process.env.SQLITE_PATH;
   vi.restoreAllMocks();
-  mockGetCurrentUserAccess.mockReset();
   mockOpenDatabase.mockReset();
   mockRequireHouseholdContext.mockReset();
   fs.rmSync(tempDir, { recursive: true, force: true });
@@ -232,13 +204,12 @@ describe("getFeedPinsPage", () => {
     const notEaten = await getFeedPinsPage({ filters: { rating: "all", minRating: null, maxRating: null, calendar: "not_eaten", readyOnly: false } });
     const ready = await getFeedPinsPage({ filters: { rating: "all", minRating: null, maxRating: null, calendar: "all", readyOnly: true } });
     const firstPage = await getFeedPinsPage({ searchText: "pasta", pageSize: 1, filters: { rating: "all", minRating: null, maxRating: null, calendar: "not_eaten", readyOnly: false } });
-    const secondPage = await getFeedPinsPage({ searchText: "pasta", cursor: firstPage.nextCursor, pageSize: 1, filters: { rating: "all", minRating: null, maxRating: null, calendar: "not_eaten", readyOnly: false } });
 
     expect(eaten.items.map((item) => item.recipeId)).toEqual(["recipe_a"]);
     expect(notEaten.items.map((item) => item.recipeId)).toEqual(["recipe_b", "recipe_c"]);
     expect(ready.items.map((item) => item.recipeId)).toEqual(["recipe_b"]);
     expect(firstPage.items.map((item) => item.recipeId)).toEqual(["recipe_b"]);
-    expect(secondPage.items).toEqual([]);
+    expect(firstPage.nextCursor).toBeNull();
   });
 
   it("resumes from the cursor without duplicates or gaps", async () => {
@@ -483,7 +454,7 @@ async function seedFeedRecipe({
   description,
   updatedAt,
 }: {
-  db: ReturnType<typeof drizzle<typeof schema>>;
+  db: DatabaseClient;
   recipeId: string;
   pinId: string;
   pinterestPinId: string;
@@ -625,24 +596,10 @@ function createReview({
   };
 }
 
-function createTestDatabaseHandle(targetPath: string) {
-  const sqlite = new BetterSqlite3(targetPath);
-  sqlite.pragma("journal_mode = WAL");
-
-  const db = drizzle(sqlite, { schema });
-  migrate(db, { migrationsFolder: "drizzle" });
-
-  return {
-    db,
-    driver: "sqlite" as const,
-    sqlite: {
-      async close() {
-        sqlite.close();
-      },
-      async transaction<T>(work: (tx: never) => T) {
-        return db.transaction((tx) => work(tx as never));
-      },
-    },
-    targetLabel: targetPath,
-  };
+async function createTestDatabaseHandle(targetPath: string) {
+  // Loading the app's env files resets NODE_ENV, so choose local SQLite each time.
+  vi.stubEnv("NODE_ENV", "development");
+  const handle = createDatabase(targetPath);
+  await applyMigrations(handle);
+  return handle;
 }

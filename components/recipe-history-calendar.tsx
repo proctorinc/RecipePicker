@@ -4,6 +4,7 @@ import {
   useDeferredValue,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useTransition,
 } from "react";
@@ -21,7 +22,6 @@ import { toast } from "sonner";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { HistoryEventDeleteButton } from "@/components/history-event-delete-button";
-import { FeedCardSkeleton } from "@/components/loading-skeletons";
 import { useAppRouteTransition } from "@/components/app-route-transition";
 import { RecipeImage } from "@/components/recipe-image";
 import { RecipeCollage } from "@/components/recipe-collage";
@@ -39,15 +39,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { createRecipeEventsAction, createShoppingCartAction } from "@/lib/actions/operations";
-import { buildFeedLoadingSkeletons } from "@/lib/feed-layout";
 import {
   cn,
+  expandDayRange,
   formatDay,
   formatRatingValue,
-  getTodayDayString,
 } from "@/lib/utils";
 import type {
-  FeedPinsPage,
   RecipeHistoryDayView,
   RecipeHistoryEventView,
   RecipeHistoryPageView,
@@ -82,48 +80,19 @@ export function RecipeHistoryCalendar({
     useState<RecipeHistoryEventView | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const deferredSearchValue = useDeferredValue(searchValue);
-  const [searchedRecipeOptions, setSearchedRecipeOptions] = useState<
-    RecipeHistoryRecipeOption[] | null
-  >(null);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [cartSelectionMode, setCartSelectionMode] = useState(initialCartSelection);
   const [cartRangeStart, setCartRangeStart] = useState<string | null>(null);
   const [cartRangeEnd, setCartRangeEnd] = useState<string | null>(null);
-  const [isSearchLoading, setIsSearchLoading] = useState(false);
-  const [userTimeZone, setUserTimeZone] = useState<string | null>(null);
+  const isCreatingCartRef = useRef(false);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
   const { startNavigation } = useAppRouteTransition();
-  const localToday = getTodayDayString();
-  const today = userTimeZone
-    ? getTodayDayString(new Date(), userTimeZone)
-    : null;
   const isSelectionMode = Boolean(history.selectedRecipe);
   const postCreateHistoryHref = history.selectedRecipe
     ? `/history?month=${encodeURIComponent(history.month)}&recipeId=${encodeURIComponent(history.selectedRecipe.recipeId)}${fromRecipe ? "&from=recipe" : ""}`
     : `/history?month=${encodeURIComponent(history.month)}`;
-  const recipeOptionsById = useMemo(
-    () =>
-      new Map(
-        history.recipeOptions.map(
-          (recipe) => [recipe.recipeId, recipe] as const,
-        ),
-      ),
-    [history.recipeOptions],
-  );
-  const selectedDay = useMemo(() => {
-    const day = history.days.find((entry) => entry.date === dayDialogDate);
-
-    if (!day || !today) {
-      return day ?? null;
-    }
-
-    return {
-      ...day,
-      isToday: day.date === today,
-      isFuture: day.date > today,
-    };
-  }, [dayDialogDate, history.days, today]);
+  const selectedDay = history.days.find((entry) => entry.date === dayDialogDate) ?? null;
   const selectedDatesSorted = useMemo(
     () => [...selectedDates].sort((left, right) => left.localeCompare(right)),
     [selectedDates],
@@ -132,28 +101,15 @@ export function RecipeHistoryCalendar({
     () => new Set(selectedDates),
     [selectedDates],
   );
-  const cartSelectedDateSet = useMemo(() => {
-    if (!cartRangeStart) return new Set<string>();
-    const [start, end] = cartRangeEnd && cartRangeEnd < cartRangeStart ? [cartRangeEnd, cartRangeStart] : [cartRangeStart, cartRangeEnd ?? cartRangeStart];
-    return new Set(history.days.filter((day) => day.date >= start && day.date <= end).map((day) => day.date));
-  }, [cartRangeStart, cartRangeEnd, history.days]);
+  const cartSelectedDateSet = useMemo(
+    () => new Set(cartRangeStart ? expandDayRange(cartRangeStart, cartRangeEnd ?? cartRangeStart) : []),
+    [cartRangeStart, cartRangeEnd],
+  );
   const selectedRecipe = history.selectedRecipe;
-  const loadingSkeletonColumns = useMemo(
-    () => buildFeedLoadingSkeletons(3),
-    [],
-  );
-  const loadingSkeletonColumnsMobile = useMemo(
-    () => buildFeedLoadingSkeletons(2),
-    [],
-  );
 
   useEffect(() => {
     setSelectedDates([]);
   }, [history.month, history.selectedRecipe?.recipeId]);
-
-  useEffect(() => {
-    setUserTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  }, []);
 
   useEffect(() => { setCartSelectionMode(initialCartSelection); setCartRangeStart(null); setCartRangeEnd(null); }, [initialCartSelection]);
 
@@ -165,95 +121,21 @@ export function RecipeHistoryCalendar({
     setDayDialogDate(null);
   }, [isSelectionMode]);
 
-  useEffect(() => {
-    const normalized = deferredSearchValue.trim();
-
-    if (!normalized) {
-      setSearchedRecipeOptions(null);
-      setIsSearchLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-
-    async function searchRecipes() {
-      setIsSearchLoading(true);
-
-      try {
-        const response = await fetch(
-          `/api/feed?q=${encodeURIComponent(normalized)}&pageSize=12`,
-        );
-
-        if (!response.ok) {
-          throw new Error("Unable to search recipes.");
-        }
-
-        const page = (await response.json()) as FeedPinsPage;
-        const seenRecipeIds = new Set<string>();
-        const nextOptions = page.items
-          .filter((item) => item.hasRecipe)
-          .map(
-            (item) =>
-                recipeOptionsById.get(item.recipeId) ?? {
-                  recipeId: item.recipeId,
-                  recipeTitle: item.title,
-                  recipeImageUrl: item.imageUrl,
-                  recipePreviewImageUrl: item.previewImageUrl,
-                  dominantColor: item.dominantColor,
-                  averageRating: item.averageRating,
-                  reviewCount: item.reviewCount,
-                },
-          )
-          .filter((recipe) => {
-            if (seenRecipeIds.has(recipe.recipeId)) {
-              return false;
-            }
-
-            seenRecipeIds.add(recipe.recipeId);
-            return true;
-          });
-
-        if (!cancelled) {
-          setSearchedRecipeOptions(nextOptions);
-        }
-      } catch {
-        if (!cancelled) {
-          const fallbackQuery = normalized.toLocaleLowerCase();
-          setSearchedRecipeOptions(
-            history.recipeOptions.filter((recipe) =>
-              recipe.recipeTitle.toLocaleLowerCase().includes(fallbackQuery),
-            ),
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setIsSearchLoading(false);
-        }
-      }
-    }
-
-    void searchRecipes();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [deferredSearchValue, history.recipeOptions, recipeOptionsById]);
-
   const visibleRecipeOptions = useMemo(() => {
-    const normalized = deferredSearchValue.trim();
-    const base = normalized
-      ? (searchedRecipeOptions ?? [])
-      : history.recipeOptions;
-
-    return base.slice(0, 12);
-  }, [deferredSearchValue, history.recipeOptions, searchedRecipeOptions]);
+    const terms = deferredSearchValue.trim().toLocaleLowerCase().split(/\s+/);
+    return history.recipeOptions
+      .filter((recipe) => {
+        const title = recipe.recipeTitle.toLocaleLowerCase();
+        return terms.every((term) => title.includes(term));
+      })
+      .slice(0, 12);
+  }, [deferredSearchValue, history.recipeOptions]);
 
   function openDay(day: RecipeHistoryDayView) {
     if (cartSelectionMode) {
-      if (!cartRangeStart) { setCartRangeStart(day.date); setCartRangeEnd(null); return; }
-      setCartRangeEnd(day.date);
-      const data = new FormData(); data.set("startDate", cartRangeStart); data.set("endDate", day.date);
-      startTransition(async () => { const result = await createShoppingCartAction({ status: "idle", message: "" }, data); if (result.status === "success") { startNavigation("/shopping-cart"); router.push("/shopping-cart"); } else toast.error(result.message); });
+      if (isPending) return;
+      if (cartRangeStart) setCartRangeEnd(day.date);
+      else setCartRangeStart(day.date);
       return;
     }
     if (isSelectionMode) {
@@ -264,6 +146,34 @@ export function RecipeHistoryCalendar({
     if (day.events.length > 0) {
       setDayDialogDate(day.date);
     }
+  }
+
+  function createCart() {
+    if (!cartRangeStart || isCreatingCartRef.current) return;
+    isCreatingCartRef.current = true;
+    const data = new FormData();
+    data.set("startDate", cartRangeStart);
+    data.set("endDate", cartRangeEnd ?? cartRangeStart);
+    startTransition(async () => {
+      try {
+        const result = await createShoppingCartAction({ status: "idle", message: "" }, data);
+        if (result.status === "success") {
+          startNavigation("/shopping-cart");
+          router.push("/shopping-cart");
+        } else {
+          toast.error(result.message);
+        }
+      } finally {
+        isCreatingCartRef.current = false;
+      }
+    });
+  }
+
+  function cancelCartSelection() {
+    setCartSelectionMode(false);
+    setCartRangeStart(null);
+    setCartRangeEnd(null);
+    router.replace(`/history?month=${encodeURIComponent(history.month)}`);
   }
 
   function toggleSelectedDate(date: string) {
@@ -279,15 +189,10 @@ export function RecipeHistoryCalendar({
     setRecipePickerOpen(true);
   }
 
-  function handleReviewSuccess() {
-    router.refresh();
-  }
-
   function handleEventDeleteSuccess() {
     setReviewTarget(null);
     setEditingReview(null);
     setDayDialogDate(null);
-    router.refresh();
   }
 
   function buildHistoryHref(month: string) {
@@ -327,7 +232,6 @@ export function RecipeHistoryCalendar({
         setSearchValue("");
         startNavigation(postCreateHistoryHref);
         router.replace(postCreateHistoryHref);
-        router.refresh();
 
         const firstEventId =
           typeof result.data?.firstEventId === "string"
@@ -338,7 +242,7 @@ export function RecipeHistoryCalendar({
             ? result.data.firstEventDate
             : null;
 
-        if (firstEventId && firstEventDate && firstEventDate <= localToday) {
+        if (firstEventId && firstEventDate && firstEventDate <= history.today) {
           setDayDialogDate(null);
           setReviewTarget({
             eventId: firstEventId,
@@ -375,7 +279,6 @@ export function RecipeHistoryCalendar({
     const href = buildRecipeSelectionHref(recipe.recipeId);
     startNavigation(href);
     router.replace(href);
-    router.refresh();
   }
 
   return (
@@ -468,11 +371,11 @@ export function RecipeHistoryCalendar({
           </div>
         </div>
       ) : null}
-      {cartSelectionMode ? <div className="sticky top-[5.25rem] z-30 rounded-full border border-white/80 bg-background/90 px-1 py-1 shadow-soft backdrop-blur"><div className="flex items-center gap-3"><Button type="button" variant="ghost" size="sm" onClick={() => { setCartRangeStart(null); setCartRangeEnd(null); }}>{cartRangeStart ? "Restart" : "Cancel"}</Button><p className="flex-1 text-sm text-muted-foreground">{cartRangeStart ? "Choose an end date" : "Choose a start date"}</p><Button asChild variant="ghost" size="sm"><AppTransitionLink href="/shopping-cart">Back</AppTransitionLink></Button></div></div> : null}
+      {cartSelectionMode ? <div className="sticky top-[5.25rem] z-30 rounded-full border border-white/80 bg-background/90 px-1 py-1 shadow-soft backdrop-blur"><div className="flex items-center gap-3"><Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={() => { if (cartRangeStart) { setCartRangeStart(null); setCartRangeEnd(null); } else cancelCartSelection(); }}>{cartRangeStart ? "Restart" : "Cancel"}</Button><p className="flex-1 text-sm text-muted-foreground">{!cartRangeStart ? "Choose a start date" : cartRangeEnd ? `${cartSelectedDateSet.size} ${cartSelectedDateSet.size === 1 ? "day" : "days"} selected` : "Choose an end date"}</p>{cartRangeStart ? <Button type="button" size="sm" disabled={isPending} onClick={createCart}>{isPending ? "Creating..." : "Create cart"}</Button> : <Button asChild variant="ghost" size="sm"><AppTransitionLink href="/shopping-cart">Back</AppTransitionLink></Button>}</div></div> : null}
 
       <section className="rounded-[28px] border border-white/80 bg-white/90 p-3 shadow-soft sm:rounded-[32px] sm:p-6">
         <div className="mb-6 hidden items-center justify-end gap-2 sm:flex">
-          <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) router.push("/shopping-cart"); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
+          <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) cancelCartSelection(); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
             <ShoppingCart className="h-4 w-4" />{cartSelectionMode ? "Cancel cart" : "Build cart"}
           </Button>
           <Button
@@ -592,6 +495,7 @@ export function RecipeHistoryCalendar({
               >
                 <AppTransitionLink
                   href={buildHistoryHref(history.previousMonth)}
+                  aria-label={`Previous month, ${history.monthLabel}`}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </AppTransitionLink>
@@ -602,7 +506,10 @@ export function RecipeHistoryCalendar({
                 className="h-11 w-11 justify-center px-3 sm:w-auto"
                 size="sm"
               >
-                <AppTransitionLink href={buildHistoryHref(history.nextMonth)}>
+                <AppTransitionLink
+                  href={buildHistoryHref(history.nextMonth)}
+                  aria-label={`Next month, ${history.monthLabel}`}
+                >
                   <ChevronRight className="h-4 w-4" />
                 </AppTransitionLink>
               </Button>
@@ -620,13 +527,19 @@ export function RecipeHistoryCalendar({
 
         <div className="grid grid-cols-7 gap-px overflow-hidden rounded-2xl border bg-border shadow-sm sm:rounded-none sm:border-none sm:bg-transparent sm:shadow-none sm:gap-2">
           {history.days.map((day) => {
-            const isToday = today ? day.date === today : false;
+            const isToday = day.date === history.today;
+            const isSelected = isSelectionMode
+              ? selectedDateSet.has(day.date)
+              : cartSelectedDateSet.has(day.date);
 
             return (
             <button
               key={day.date}
               type="button"
               onClick={() => openDay(day)}
+              aria-label={`${formatDay(day.date)}, ${day.events.length === 0 ? "no meals" : `${day.events.length} ${day.events.length === 1 ? "meal" : "meals"}`}`}
+              aria-current={isToday ? "date" : undefined}
+              aria-pressed={isSelectionMode || cartSelectionMode ? isSelected : undefined}
               className={cn(
                 "group relative flex h-full w-full shrink-0 aspect-[2/3] overflow-hidden p-1 text-left transition hover:border-primary/40 hover:bg-secondary/15 sm:aspect-square sm:rounded-[24px] sm:border sm:p-2",
                 day.inCurrentMonth
@@ -677,7 +590,7 @@ export function RecipeHistoryCalendar({
         </div>
 
         <div className="mt-4 flex items-center justify-end gap-2 sm:hidden">
-            <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) router.push("/shopping-cart"); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
+            <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) cancelCartSelection(); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
               <ShoppingCart className="h-4 w-4" />{cartSelectionMode ? "Cancel cart" : "Build cart"}
             </Button>
         </div>
@@ -712,7 +625,6 @@ export function RecipeHistoryCalendar({
                 <div className="flex gap-3 sm:gap-4">
                   <AppTransitionLink
                     href={buildRecipeHref(event.recipeId)}
-                    prefetch
                     className="relative w-20 h-20 shrink-0 aspect-2/3 rounded-[14px] overflow-hidden bg-secondary/40 sm:h-24 sm:w-24 sm:rounded-[18px]"
                   >
                     {event.recipeImageUrl ? (
@@ -731,7 +643,6 @@ export function RecipeHistoryCalendar({
                     <div className="space-y-1">
                       <AppTransitionLink
                         href={buildRecipeHref(event.recipeId)}
-                        prefetch
                         className="font-[family-name:var(--font-serif)] text-lg font-semibold sm:text-xl"
                       >
                         {event.recipeTitle}
@@ -774,7 +685,6 @@ export function RecipeHistoryCalendar({
                           {event.review.canDelete ? (
                             <ReviewDeleteButton
                               reviewId={event.review.reviewId}
-                              onSuccess={handleReviewSuccess}
                             />
                           ) : null}
                           {event.canDelete ? (
@@ -852,39 +762,13 @@ export function RecipeHistoryCalendar({
                 value={searchValue}
                 onChange={(event) => setSearchValue(event.target.value)}
                 placeholder="Search your recipes"
+                aria-label="Search your recipes"
                 className="h-12 rounded-2xl border-white/80 bg-white/90 pl-12 pr-4 text-sm shadow-sm"
               />
             </label>
 
             <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-1">
-              {isSearchLoading ? (
-                <>
-                  <div className="grid grid-cols-2 items-start gap-3 sm:hidden">
-                    {loadingSkeletonColumnsMobile.map((column, columnIndex) => (
-                      <div key={columnIndex} className="flex flex-col gap-3">
-                        {column.map((skeleton) => (
-                          <FeedCardSkeleton
-                            key={skeleton.id}
-                            aspectVariant={skeleton.aspectVariant}
-                          />
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="hidden grid-cols-3 items-start gap-4 sm:grid">
-                    {loadingSkeletonColumns.map((column, columnIndex) => (
-                      <div key={columnIndex} className="flex flex-col gap-4">
-                        {column.map((skeleton) => (
-                          <FeedCardSkeleton
-                            key={skeleton.id}
-                            aspectVariant={skeleton.aspectVariant}
-                          />
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : visibleRecipeOptions.length > 0 ? (
+              {visibleRecipeOptions.length > 0 ? (
                 <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3 sm:gap-4">
                   {visibleRecipeOptions.map((recipe) => (
                     <button
@@ -931,7 +815,6 @@ export function RecipeHistoryCalendar({
         initialEatenOn={reviewTarget?.date ?? null}
         allowDateEditing={false}
         dismissLabel={reviewTarget?.dismissLabel ?? "Cancel"}
-        onSuccess={handleReviewSuccess}
       />
 
       <RecipeReviewDialog
@@ -947,7 +830,6 @@ export function RecipeHistoryCalendar({
         eventId={editingReview?.eventId ?? null}
         initialEatenOn={editingReview?.date ?? null}
         allowDateEditing={false}
-        onSuccess={handleReviewSuccess}
       />
     </>
   );

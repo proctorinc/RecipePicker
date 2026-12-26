@@ -4,6 +4,7 @@ import { useActionState, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
+import { useActionResult } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
 import { updateKitchenTimeZoneAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -15,14 +16,14 @@ export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }
   const [selectedTimeZone, setSelectedTimeZone] = useState(timeZone);
   const router = useRouter();
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
       router.refresh();
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [router, state]);
+  });
 
   useEffect(() => {
     setSelectedTimeZone(
@@ -36,7 +37,7 @@ export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }
     <div className="border-t border-border/60 pt-4">
       <p className="text-sm font-medium">Sync time zone</p>
       <p className="mt-1 text-sm text-muted-foreground">
-        Nightly Pinterest syncs start at midnight in this time zone.
+        Nightly Pinterest syncs start shortly after midnight in this time zone.
       </p>
       <form action={action} className="mt-3 flex w-full max-w-sm items-end gap-2">
         <label className="flex min-w-0 flex-1 text-sm font-medium">

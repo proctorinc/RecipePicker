@@ -2,36 +2,42 @@
 
 import { Check, Share2 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 
 export function CopyPublicRecipeLink({ url }: { url: string }) {
-  const [shared, setShared] = useState(false);
+  const [confirmation, setConfirmation] = useState<"Shared" | "Copied" | null>(null);
 
-  const shareRecipeUrl = async () => {
-    try {
-      if (navigator.share) {
+  function confirm(label: "Shared" | "Copied") {
+    setConfirmation(label);
+    window.setTimeout(() => setConfirmation(null), 2_000);
+  }
+
+  async function shareRecipeUrl() {
+    if (navigator.share) {
+      try {
         await navigator.share({ url });
-      } else {
-        await navigator.clipboard.writeText(url);
-      }
-
-      setShared(true);
-      window.setTimeout(() => setShared(false), 2_000);
-    } catch (error) {
-      // Closing the native share sheet is not an error that needs UI feedback.
-      if (error instanceof DOMException && error.name === "AbortError") {
+        confirm("Shared");
         return;
+      } catch (error) {
+        // Closing the native share sheet is not an error that needs UI feedback.
+        if (error instanceof DOMException && error.name === "AbortError") return;
       }
-
-      throw error;
     }
-  };
+
+    try {
+      await navigator.clipboard.writeText(url);
+      confirm("Copied");
+    } catch {
+      toast.error("Unable to share this recipe link.");
+    }
+  }
 
   return (
     <Button type="button" variant="secondary" onClick={shareRecipeUrl}>
-      {shared ? <Check className="size-4" /> : <Share2 className="size-4" />}
-      {shared ? "Shared" : "Share"}
+      {confirmation ? <Check className="size-4" /> : <Share2 className="size-4" />}
+      {confirmation ?? "Share"}
     </Button>
   );
 }

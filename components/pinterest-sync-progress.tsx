@@ -1,7 +1,7 @@
 "use client";
 
 import { Info } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { ActivityIndicator } from "@/components/activity-indicator";
@@ -9,56 +9,34 @@ import { Icon } from "@/components/ui/icon";
 import {
   formatPinterestSyncTimeRemaining,
   getPinterestSyncProgressDisplay,
-  type PinterestSyncProgressRun,
 } from "@/lib/pinterest-sync-progress";
-
-type SyncProgressRun = PinterestSyncProgressRun & {
-  syncRunId: string;
-  completedAt: string | null;
-  pinCount: number;
-  message: string | null;
-};
+import {
+  announcePinterestSync,
+  claimPinterestSyncRefresh,
+  followPinterestSync,
+  type PinterestSyncStatusRun as SyncProgressRun,
+} from "@/lib/pinterest-sync-poller";
 
 export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
   const router = useRouter();
   const [currentRun, setCurrentRun] = useState(run);
-  const hasRefreshed = useRef(false);
 
   useEffect(() => {
     setCurrentRun(run);
   }, [run]);
 
+  const activeRunId = currentRun.status === "running" ? currentRun.syncRunId : null;
   useEffect(() => {
-    if (currentRun.status !== "running") {
-      if (!hasRefreshed.current) {
-        hasRefreshed.current = true;
-        router.refresh();
-      }
-      return;
-    }
+    if (run.status === "running") announcePinterestSync(run);
+  }, [run]);
 
-    let cancelled = false;
-    const refreshProgress = async () => {
-      try {
-        const response = await fetch(`/api/pinterest/sync-status?syncRunId=${encodeURIComponent(currentRun.syncRunId)}`, {
-          cache: "no-store",
-        });
-        if (!response.ok) return;
-        const payload = await response.json() as { run: SyncProgressRun };
-        if (!cancelled) setCurrentRun(payload.run);
-      } catch {
-        // A transient status request must not interrupt the active sync display.
-      }
-    };
-
-    const timer = window.setInterval(() => {
-      void refreshProgress();
-    }, 3_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [currentRun.status, currentRun.syncRunId, router]);
+  useEffect(() => {
+    if (!activeRunId) return;
+    return followPinterestSync(activeRunId, (nextRun) => {
+      if (nextRun) setCurrentRun(nextRun);
+      if (nextRun?.status !== "running" && claimPinterestSyncRefresh(activeRunId)) router.refresh();
+    });
+  }, [activeRunId, router]);
 
   if (currentRun.status !== "running") return null;
   const display = getPinterestSyncProgressDisplay(currentRun);

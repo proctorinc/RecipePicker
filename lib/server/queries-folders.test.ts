@@ -2,12 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import BetterSqlite3 from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as schema from "@/lib/server/db";
 import {
   householdBoards,
   householdMembers,
@@ -17,6 +13,8 @@ import {
   recipeFolderMemberships,
   recipeFolders,
 } from "@/lib/server/db";
+import { createDatabase } from "@/src/db/client";
+import { applyMigrations } from "@/src/db/migrations";
 
 const {
   mockOpenDatabase,
@@ -54,7 +52,6 @@ vi.mock("@clerk/nextjs/server", () => ({
 }));
 
 import {
-  getPinterestRecipeFolderTree,
   getPublicRecipeDetail,
   getRecipeDetail,
   hasCurrentUserRecipeAccess,
@@ -62,24 +59,11 @@ import {
 
 let tempDir: string;
 let sqlitePath: string;
-let originalNodeEnv: string | undefined;
-
-function setNodeEnv(value: string | undefined) {
-  if (value === undefined) {
-    vi.unstubAllEnvs();
-    return;
-  }
-
-  vi.stubEnv("NODE_ENV", value);
-}
 
 beforeEach(async () => {
-  originalNodeEnv = process.env.NODE_ENV;
-  setNodeEnv("development");
+  vi.stubEnv("NODE_ENV", "development");
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "food-picker-folders-"));
   sqlitePath = path.join(tempDir, "test.sqlite");
-  const seededSqlitePath = path.join(process.cwd(), "data", "db.sqlite");
-  fs.copyFileSync(seededSqlitePath, sqlitePath);
   process.env.SQLITE_PATH = sqlitePath;
   mockOpenDatabase.mockImplementation(async (pathOverride?: string) =>
     createTestDatabaseHandle(pathOverride ?? sqlitePath),
@@ -227,43 +211,13 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  setNodeEnv(originalNodeEnv);
+  vi.unstubAllEnvs();
   delete process.env.SQLITE_PATH;
   vi.clearAllMocks();
   mockOpenDatabase.mockReset();
   mockRequireHouseholdContext.mockReset();
   mockAuth.mockReset();
   fs.rmSync(tempDir, { recursive: true, force: true });
-});
-
-describe("getPinterestRecipeFolderTree", () => {
-  it("returns board folders with nested section folders and direct recipe counts", async () => {
-    const tree = await getPinterestRecipeFolderTree();
-
-    expect(tree).toEqual([
-      {
-        folderId: "folder_board",
-        name: "Dinner",
-        parentFolderId: null,
-        sourceType: "board",
-        pinterestBoardId: "pinterest_board_1",
-        pinterestSectionId: null,
-        recipeCount: 1,
-        children: [
-          {
-            folderId: "folder_section",
-            name: "Desserts",
-            parentFolderId: "folder_board",
-            sourceType: "section",
-            pinterestBoardId: "pinterest_board_1",
-            pinterestSectionId: "section_1",
-            recipeCount: 1,
-            children: [],
-          },
-        ],
-      },
-    ]);
-  });
 });
 
 describe("getRecipeDetail", () => {
@@ -316,22 +270,10 @@ describe("hasCurrentUserRecipeAccess", () => {
   });
 });
 
-function createTestDatabaseHandle(targetPath: string) {
-  const sqlite = new BetterSqlite3(targetPath);
-  sqlite.pragma("journal_mode = WAL");
-
-  const db = drizzle(sqlite, { schema });
-  migrate(db, { migrationsFolder: "drizzle" });
-
-  return {
-    db,
-    driver: "sqlite" as const,
-    sqlite: {
-      close: async () => {
-        sqlite.close();
-      },
-      transaction: async <T>(work: (tx: typeof db) => T) => db.transaction(work),
-    },
-    targetLabel: targetPath,
-  };
+async function createTestDatabaseHandle(targetPath: string) {
+  // Loading the app's env files resets NODE_ENV, so choose local SQLite each time.
+  vi.stubEnv("NODE_ENV", "development");
+  const handle = createDatabase(targetPath);
+  await applyMigrations(handle);
+  return handle;
 }

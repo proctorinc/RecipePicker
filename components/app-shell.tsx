@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { MobileNav } from "@/components/mobile-nav";
 import { KitchenSummaryMenu } from "@/components/kitchen-summary-menu";
+import { ShellNavLink } from "@/components/shell-nav-link";
 import type { HouseholdCookRatingView } from "@/types/view-models";
 
 const baseLinks = [
@@ -25,31 +26,26 @@ const baseLinks = [
     href: "/shopping-cart",
     label: "Shopping cart",
     icon: ShoppingCart,
-    matches: (pathname: string) => pathname.startsWith("/shopping-cart"),
   },
   {
     href: "/history",
     label: "History",
     icon: Calendar,
-    matches: (pathname: string) => pathname.startsWith("/history"),
   },
   {
     href: "/",
     label: "Recipes",
     icon: LayoutDashboard,
-    matches: (pathname: string) => pathname === "/",
   },
   {
     href: "/tags",
     label: "Tags",
     icon: Tag,
-    matches: (pathname: string) => pathname.startsWith("/tags"),
   },
   {
     href: "/settings",
     label: "Settings",
     icon: Settings2,
-    matches: (pathname: string) => pathname.startsWith("/settings"),
   },
 ];
 
@@ -82,7 +78,6 @@ export async function AppShell({
           href: "/picker",
           label: "AI Picker",
           icon: Sparkles,
-          matches: (pathname: string) => pathname.startsWith("/picker"),
         },
         ...visibleBaseLinks.slice(1),
       ]
@@ -117,7 +112,6 @@ export async function AppShell({
             <Button asChild className="rounded-full">
               <AppTransitionLink
                 href="/recipe/new"
-                prefetch
                 className="flex items-center gap-2"
               >
                 <Icon icon={Plus} size="sm" />
@@ -131,9 +125,8 @@ export async function AppShell({
                 variant="ghost"
                 className="bg-transparent"
               >
-                <AppTransitionLink
+                <ShellNavLink
                   href={link.href}
-                  prefetch
                   className="flex items-center gap-2"
                   pendingClassName="opacity-60"
                 >
@@ -141,7 +134,7 @@ export async function AppShell({
                     <Icon icon={link.icon} size="sm" />
                   ) : null}
                   {link.label}
-                </AppTransitionLink>
+                </ShellNavLink>
               </Button>
             ))}
           </nav>
@@ -157,7 +150,6 @@ export async function AppShell({
         <div className="flex flex-col gap-8">{children}</div>
         </main>
         <MobileNav
-          showAiPicker={showAiPicker}
           profileLinksToSettings={mobileProfileLinksToSettings}
         />
       </div>

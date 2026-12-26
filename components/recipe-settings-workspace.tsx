@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import { useActionState, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { CheckCircle2, ChevronDown, Circle, Dot, MessageSquarePlus, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -14,8 +14,9 @@ import {
 import type { ActionState } from "@/lib/actions/types";
 import { formatIngredientUnit } from "@/lib/ingredient-units";
 import { formatStatusLabel } from "@/lib/server/status";
-import { formatDate } from "@/lib/utils";
 import type { RecipeExtractionFeedbackCategory, RecipeOpsDetail } from "@/types/view-models";
+import { LocalDateTime } from "@/components/local-date-time";
+import { useActionResult } from "@/components/use-action-result";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -101,21 +102,31 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
   const [steps, setSteps] = useState(detail.steps);
   const [saveChoiceOpen, setSaveChoiceOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
-  const [state, formAction] = useActionState(saveRecipeContentAction, initialActionState);
+  const [state, formAction, isSaving] = useActionState(saveRecipeContentAction, initialActionState);
+  const [, startTransition] = useTransition();
 
   useEffect(() => {
     setSteps(detail.steps);
   }, [detail.steps]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [state]);
+  });
 
   const hasContent = detail.ingredients.length > 0 || steps.length > 0;
+
+  function save(versionMode: "update" | "new") {
+    const form = formRef.current;
+    if (!form || isSaving) return;
+    const data = new FormData(form);
+    data.set("versionMode", versionMode);
+    startTransition(() => formAction(data));
+    setSaveChoiceOpen(false);
+  }
 
   return (
     <Card>
@@ -294,7 +305,7 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
               </div>
             </section>
 
-            <FormSubmitButton>Save recipe edits</FormSubmitButton>
+            <Button type="submit" disabled={isSaving}>{isSaving ? "Saving..." : "Save recipe edits"}</Button>
           </form>
           <Dialog open={saveChoiceOpen} onOpenChange={setSaveChoiceOpen}>
             <DialogContent>
@@ -302,12 +313,13 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
               <div className="flex flex-col gap-6">
                 <button
                   type="button"
-                  onClick={() => { const form = formRef.current; if (!form) return; const data = new FormData(form); data.set("versionMode", "new"); formAction(data); setSaveChoiceOpen(false); }}
+                  disabled={isSaving}
+                  onClick={() => save("new")}
                   className="self-center text-sm font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
                 >
                   Create a new version
                 </button>
-                <Button type="button" onClick={() => { const form = formRef.current; if (!form) return; const data = new FormData(form); data.set("versionMode", "update"); formAction(data); setSaveChoiceOpen(false); }}>Save current version</Button>
+                <Button type="button" disabled={isSaving} onClick={() => save("update")}>Save current version</Button>
               </div>
             </DialogContent>
           </Dialog>
@@ -333,13 +345,13 @@ function RecipeFeedbackEditor({ detail }: { detail: RecipeOpsDetail }) {
     setNote(detail.recipeFeedback?.note ?? "");
   }, [detail.recipeFeedback]);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [state]);
+  });
 
   return (
     <Card>
@@ -371,7 +383,7 @@ function RecipeFeedbackEditor({ detail }: { detail: RecipeOpsDetail }) {
             />
           </label>
           {detail.recipeFeedback?.updatedAt ? (
-            <p className="text-xs text-muted-foreground">Last updated {formatDate(detail.recipeFeedback.updatedAt)}</p>
+            <p className="text-xs text-muted-foreground">Last updated <LocalDateTime value={detail.recipeFeedback.updatedAt} /></p>
           ) : null}
           <FormSubmitButton>Save recipe guidance</FormSubmitButton>
         </form>
@@ -391,14 +403,14 @@ function RunFeedbackForm({
   const [note, setNote] = useState("");
   const [state, formAction] = useActionState(saveExtractionFeedbackAction, initialActionState);
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
       setNote("");
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [state]);
+  });
 
   return (
     <form action={formAction} className="space-y-4 rounded-[24px] border border-border/60 bg-secondary/10 p-4">
@@ -460,7 +472,7 @@ function HistoryEntryCard({
               {entry.lowConfidence ? <Badge>Low confidence</Badge> : null}
               {entry.feedback.length > 0 ? <Badge variant="outline">{entry.feedback.length} feedback note{entry.feedback.length === 1 ? "" : "s"}</Badge> : null}
             </div>
-            <CardTitle className="text-lg">{formatDate(entry.createdAt)}</CardTitle>
+            <CardTitle className="text-lg"><LocalDateTime value={entry.createdAt} /></CardTitle>
             <CardDescription>{entry.summary}</CardDescription>
           </div>
           <div className="text-right text-sm text-muted-foreground">
@@ -632,7 +644,7 @@ function FeedbackList({
         <div key={item.feedbackId} className="rounded-[20px] border border-border/60 bg-white/80 p-4">
           <div className="flex flex-wrap items-center gap-2">
             {item.category ? <Badge variant="outline">{formatFeedbackCategory(item.category)}</Badge> : null}
-            <span className="text-xs text-muted-foreground">{formatDate(item.createdAt)}</span>
+            <span className="text-xs text-muted-foreground"><LocalDateTime value={item.createdAt} /></span>
           </div>
           <p className="mt-2 text-sm leading-6">{item.note}</p>
         </div>

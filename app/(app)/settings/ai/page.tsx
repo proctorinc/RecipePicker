@@ -115,11 +115,7 @@ export default async function AiSettingsPage() {
                   modelCatalog={modelCatalog}
                   initialProvider={initialProvider}
                   initialModel={initialModel}
-                  apiKeyPlaceholder={
-                    connection.status === "not_connected"
-                      ? "Paste the provider API key"
-                      : "Leave blank to keep the current API key"
-                  }
+                  storedKeyProvider={connection.provider}
                 />
               </div>
             ) : null}
@@ -147,12 +143,13 @@ export default async function AiSettingsPage() {
             ) : null}
           </div>
           <div className="flex flex-wrap items-start gap-3">
-            {canEditAi && connection.status !== "not_connected" ? (
+            {context.role === "owner" && connection.status !== "not_connected" ? (
               <ActionForm
                 action={disconnectAiConnectionAction}
                 buttonVariant="outline"
+                confirmMessage="Disconnect the kitchen AI? The saved API key will be deleted, and AI features stop until a new key is added."
               >
-                {connection.status === "active"
+                {canEditAi && connection.status === "active"
                   ? "Disconnect and reconnect"
                   : "Disconnect"}
               </ActionForm>

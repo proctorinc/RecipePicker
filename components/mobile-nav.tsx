@@ -4,7 +4,6 @@ import {
   Calendar,
   ShoppingCart,
   LayoutDashboard,
-  Sparkles,
   Tag,
 } from "lucide-react";
 import { usePathname } from "next/navigation";
@@ -42,26 +41,11 @@ const navItems = [
 ];
 
 export function MobileNav({
-  showAiPicker = false,
   profileLinksToSettings = false,
 }: {
-  showAiPicker?: boolean;
   profileLinksToSettings?: boolean;
 }) {
   const pathname = usePathname();
-  // const navItems = showAiPicker
-  //   ? [
-  //       items[0],
-  //       items[1],
-  //       {
-  //         href: "/picker",
-  //         label: "AI Picker",
-  //         icon: Sparkles,
-  //         matches: (currentPath: string) => currentPath.startsWith("/picker"),
-  //       },
-  //       items[2],
-  //     ]
-  //   : items;
 
   return (
     <nav className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 px-4 md:hidden">
@@ -74,7 +58,6 @@ export function MobileNav({
             <AppTransitionLink
               key={item.href}
               href={item.href}
-              prefetch
               aria-current={isActive ? "page" : undefined}
               aria-label={item.label}
               title={item.label}

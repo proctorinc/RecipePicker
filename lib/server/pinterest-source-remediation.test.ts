@@ -7,9 +7,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { openDatabase } from "@/lib/server/database";
 import {
+  householdRecipeIngredientMeasurements,
+  householdRecipeIngredients,
+  householdRecipeInstructions,
+} from "@/lib/server/db";
+import {
   applyPinterestSourceRemediation,
   planPinterestSourceRemediation,
 } from "@/lib/server/pinterest-source-remediation";
+
+vi.mock("@/src/env", async () => ({
+  ...(await vi.importActual<typeof import("@/src/env")>("@/src/env")),
+  resolveAppEnvironment: () => "development",
+  loadAppEnvironment: () => "development",
+}));
 
 const temporaryDirectories: string[] = [];
 
@@ -23,7 +34,6 @@ async function withTestDatabase(run: (sqlitePath: string) => Promise<void>) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "food-picker-pin-remediation-"));
   temporaryDirectories.push(directory);
   const sqlitePath = path.join(directory, "remediation.sqlite");
-  fs.copyFileSync(path.join(process.cwd(), "data", "db.sqlite"), sqlitePath);
   const { db, sqlite } = await openDatabase(sqlitePath);
   try {
     const now = "2026-08-26T00:00:00.000Z";
@@ -73,6 +83,30 @@ async function seedDuplicate(args: {
   }
 }
 
+async function seedSyncAndMeasurementRows(sqlitePath: string) {
+  const { db, sqlite } = await openDatabase(sqlitePath);
+  const now = "2026-08-26T02:00:00.000Z";
+  try {
+    await db.run(sql`INSERT INTO pinterest_sync_runs (sync_run_id, household_id, trigger, status, started_at) VALUES ('run-a', 'household-a', 'manual', 'error', ${now})`);
+    await db.run(sql`INSERT INTO pinterest_sync_jobs (job_id, sync_run_id, household_id, trigger, status, selected_board_ids_json, created_at, updated_at) VALUES ('job-a', 'run-a', 'household-a', 'manual', 'error', '[]', ${now}, ${now})`);
+    await db.run(sql`INSERT INTO pinterest_sync_job_seen_recipes (job_id, recipe_id, board_id, created_at) VALUES ('job-a', 'recipe-duplicate', 'board-two', ${now})`);
+    await db.insert(householdRecipeInstructions).values({
+      recipeId: "recipe-duplicate", householdId: "household-a", categoriesJson: "[]", keywordsJson: "[]",
+      rawRecipeJson: "{}", createdAt: now, updatedAt: now,
+    }).run();
+    await db.insert(householdRecipeIngredients).values({
+      ingredientId: "ingredient-a", householdId: "household-a", recipeId: "recipe-duplicate", position: 0,
+      originalText: "1 cup rice", ingredientText: "rice", normalizationStatus: "needs_review",
+    }).run();
+    await db.insert(householdRecipeIngredientMeasurements).values({
+      householdId: "household-a", recipeId: "recipe-duplicate", ingredientId: "ingredient-a", position: 1,
+      amountText: "1", amountValue: 1, unit: "cup",
+    }).run();
+  } finally {
+    await sqlite.close();
+  }
+}
+
 describe("Pinterest source URL remediation", () => {
   it("reports then removes later source duplicates while retaining the original", async () => {
     await withTestDatabase(async (sqlitePath) => {
@@ -100,6 +134,26 @@ describe("Pinterest source URL remediation", () => {
         await sqlite.close();
       }
       expect((await planPinterestSourceRemediation(sqlitePath)).groups).toEqual([]);
+    });
+  });
+
+  it("removes duplicates that have sync bookkeeping and measurements", async () => {
+    await withTestDatabase(async (sqlitePath) => {
+      await seedDuplicate({ sqlitePath });
+      await seedSyncAndMeasurementRows(sqlitePath);
+      const report = await planPinterestSourceRemediation(sqlitePath);
+      expect(report.groups[0]?.dependentRowCounts).toMatchObject({
+        pinterest_sync_job_seen_recipes: 1,
+        household_recipe_ingredient_measurements: 1,
+      });
+      await applyPinterestSourceRemediation({ reviewedReport: report, sqlitePath });
+      const { db, sqlite } = await openDatabase(sqlitePath);
+      try {
+        expect(await db.all(sql`SELECT recipe_id FROM household_recipes`)).toEqual([{ recipe_id: "recipe-original" }]);
+        expect(await db.all(sql`PRAGMA foreign_key_check`)).toEqual([]);
+      } finally {
+        await sqlite.close();
+      }
     });
   });
 

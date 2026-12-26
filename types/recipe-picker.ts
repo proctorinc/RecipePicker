@@ -1,5 +1,3 @@
-export type RecipePickerMode = "v1" | "v2";
-
 export type RecipePickerIntent = "replace_set" | "refine_set" | "add_to_set";
 
 export type RecipePickerCard = {
@@ -15,32 +13,24 @@ export type RecipePickerCard = {
   reviewCount: number;
 };
 
+export const RECIPE_PICKER_PROMPT_MAX_LENGTH = 500;
+
 export type RecipePickerRequest = {
-  mode: RecipePickerMode;
   prompt: string;
+  /** Null starts a new chat, which is only saved once it has a reply. */
   conversationId?: string | null;
   currentSetRecipeIds: string[];
   pinnedRecipeIds: string[];
   activeRecipeId?: string | null;
 };
 
-export type RecipePickerModeAvailability = {
-  v1: boolean;
-  v2: boolean;
-};
-
 export type RecipePickerResponse = {
-  conversationId: string;
+  conversationId: string | null;
   activeMessageId: string | null;
-  intent: RecipePickerIntent;
-  setExplanation: string;
-  assistantMessage: string;
-  suggestedPrompts: string[];
   recipes: RecipePickerCard[];
   pinnedRecipeIds: string[];
   activeIndex: number;
   requiresAiSetup: boolean;
-  modeAvailability: RecipePickerModeAvailability;
   messages: RecipePickerChatMessage[];
   threadSummaries: RecipePickerConversationSummary[];
 };
@@ -64,10 +54,6 @@ export type RecipePickerMessageSegment =
 export type RecipePickerChatMessage = {
   messageId: string;
   role: "user" | "assistant" | "system";
-  bodyText: string;
-  intent: RecipePickerIntent | null;
-  createdAt: string;
-  inlineRecipeRefs: RecipePickerInlineRecipeRef[];
   segments: RecipePickerMessageSegment[];
   recipeSnapshot: RecipePickerCard[] | null;
   pinnedRecipeIds: string[];
@@ -78,9 +64,4 @@ export type RecipePickerChatMessage = {
 export type RecipePickerConversationSummary = {
   conversationId: string;
   title: string;
-  preview: string;
-  lastMessageAt: string;
-  createdAt: string;
-  updatedAt: string;
-  messageCount: number;
 };

@@ -1,22 +1,33 @@
 "use client";
 
+import { startTransition } from "react";
+import { useRouter } from "next/navigation";
 import { RefreshCw, Soup } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 type ErrorScreenProps = {
   title?: string;
   description?: string;
   showHomeLink?: boolean;
+  /** Rendered inside the app shell, which already provides the page landmark. */
+  embedded?: boolean;
+  /** An error boundary's reset. Without it the button reloads the page. */
+  onRetry?: () => void;
 };
 
 export function ErrorScreen({
   title = "We couldn't serve that up",
   description = "Something went wrong while loading this page. A quick refresh usually gets things back on track.",
   showHomeLink = true,
+  embedded = false,
+  onRetry,
 }: ErrorScreenProps) {
+  const Container = embedded ? "div" : "main";
+
   return (
-    <main className="flex min-h-screen items-center justify-center px-5 py-10 sm:px-8">
+    <Container className={cn("flex items-center justify-center px-5 py-10 sm:px-8", embedded ? "min-h-[60vh]" : "min-h-screen")}>
       <section
         aria-labelledby="error-title"
         className="w-full max-w-lg overflow-hidden rounded-[2rem] border border-white/70 bg-card/90 p-2 shadow-[0_24px_70px_rgba(74,51,29,0.14)] backdrop-blur sm:p-3"
@@ -39,10 +50,14 @@ export function ErrorScreen({
           </p>
 
           <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
-            <Button onClick={() => window.location.reload()} className="w-full sm:w-auto">
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              Refresh page
-            </Button>
+            {onRetry ? (
+              <RetryButton onRetry={onRetry} />
+            ) : (
+              <Button onClick={() => window.location.reload()} className="w-full sm:w-auto">
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Refresh page
+              </Button>
+            )}
             {showHomeLink ? (
               <Button asChild variant="outline" className="w-full sm:w-auto">
                 <a href="/">Back to recipes</a>
@@ -51,6 +66,26 @@ export function ErrorScreen({
           </div>
         </div>
       </section>
-    </main>
+    </Container>
+  );
+}
+
+function RetryButton({ onRetry }: { onRetry: () => void }) {
+  const router = useRouter();
+
+  return (
+    <Button
+      onClick={() => {
+        // reset() alone re-renders the failed server result, so fetch it again too.
+        startTransition(() => {
+          router.refresh();
+          onRetry();
+        });
+      }}
+      className="w-full sm:w-auto"
+    >
+      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+      Try again
+    </Button>
   );
 }

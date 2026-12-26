@@ -3,8 +3,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUserAccess } from "@/lib/server/access";
 import { requireHouseholdContext } from "@/lib/server/auth";
 import {
-  logInfo,
-  logWarn,
+  logDebug,
   toErrorResponse,
   withRouteLogging,
 } from "@/lib/server/logger";
@@ -26,17 +25,11 @@ export const POST = withRouteLogging(
     });
 
     if (plan.status === "claimed") {
-      const job = await requestPinterestSync({ householdId: household.householdId, trigger: "auto_new_pins", alreadyClaimed: true });
-
-      logInfo("pinterest.sync.claimed", {
-        target: {
-          householdId: household.householdId,
-        },
-      });
+      const job = await requestPinterestSync({ householdId: household.householdId, trigger: "auto_new_pins", claimedAt: plan.startedAt });
       return NextResponse.json({ status: "triggered", syncRunId: job.syncRunId });
     }
 
-    logWarn("pinterest.sync.skipped", {
+    logDebug("pinterest.sync.skipped", {
       target: {
         householdId: household.householdId,
       },

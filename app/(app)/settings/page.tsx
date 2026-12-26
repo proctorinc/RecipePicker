@@ -12,9 +12,8 @@ import { getCurrentUserAccess } from "@/lib/server/access";
 import { requireHouseholdContext } from "@/lib/server/auth";
 import { getPinterestConnectionSummary } from "@/lib/server/pinterest";
 import {
-  getBoardSyncOptions,
   getDashboardSummary,
-  getIngredientReviewQueue,
+  getStoredBoards,
 } from "@/lib/server/queries";
 
 export const dynamic = "force-dynamic";
@@ -25,21 +24,21 @@ export default async function SettingsPage() {
     getCurrentUserAccess(),
   ]);
   const canManageIntegrations = context.role === "owner" || access.isActualAdmin;
-  const [summary, ingredientQueue, pinterestConnection, aiConnection, boards] =
+  const [summary, pinterestConnection, aiConnection, boards] =
     await Promise.all([
-      getDashboardSummary(),
-      getIngredientReviewQueue(1, 1),
+      canManageIntegrations ? getDashboardSummary() : Promise.resolve(null),
       canManageIntegrations
         ? getPinterestConnectionSummary(context.householdId)
         : Promise.resolve(null),
       canManageIntegrations
         ? getHouseholdAiConnectionSummary(context.householdId)
         : Promise.resolve(null),
-      canManageIntegrations ? getBoardSyncOptions() : Promise.resolve([]),
+      canManageIntegrations ? getStoredBoards() : Promise.resolve([]),
     ]);
-  const recipeAttentionCount =
-    summary.pendingRecipes + summary.failedRecipes + summary.reviewNeeded;
-  const ingredientAttentionCount = ingredientQueue.totalCount;
+  const recipeAttentionCount = summary
+    ? summary.pendingRecipes + summary.failedRecipes + summary.reviewNeeded
+    : 0;
+  const ingredientAttentionCount = summary?.pendingIngredients ?? 0;
   const syncedBoardCount = boards.filter((board) => board.syncEnabled).length;
   const overviewItems = [
     {
@@ -181,7 +180,6 @@ function OverviewItem({
       </div>
       <AppTransitionLink
         href={href}
-        prefetch
         className={buttonVariants({
           variant: emphasized ? "default" : "outline",
         })}

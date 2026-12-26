@@ -8,6 +8,9 @@ import { toast } from "sonner";
 
 import { cancelRecipeParseJobAction, resumeRecipeParseJobAction } from "@/lib/actions/operations";
 import { StatusBadge } from "@/components/status-badge";
+import { LocalDateTime } from "@/components/local-date-time";
+import { useActionResult } from "@/components/use-action-result";
+import { useParseJobUpdates } from "@/components/use-parse-job-updates";
 import { ActivityIndicator } from "@/components/activity-indicator";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +34,6 @@ import { rerunRecipesAction } from "@/lib/actions/operations";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { ActionState } from "@/lib/actions/types";
 import type { PinStatus, RecipeOpsListItem, RecipeParseJobSummary } from "@/types/view-models";
-import { formatDate } from "@/lib/utils";
 
 const initialState: ActionState = {
   status: "idle",
@@ -39,6 +41,11 @@ const initialState: ActionState = {
 };
 
 const RECIPES_PER_PAGE = 25;
+
+function notify(result: ActionState) {
+  if (result.status === "success") toast.success(result.message);
+  else toast.error(result.message);
+}
 
 type BoardOption = {
   value: string;
@@ -58,7 +65,7 @@ const statusOptions: Array<{ value: PinStatus | "flagged"; label: string }> = [
 export function RecipeOpsTable({
   items,
   boardOptions,
-  jobs,
+  jobs: initialJobs,
 }: {
   items: RecipeOpsListItem[];
   boardOptions: BoardOption[];
@@ -74,6 +81,7 @@ export function RecipeOpsTable({
   const [resumeState, resumeFormAction] = useActionState(resumeRecipeParseJobAction, initialState);
   const router = useRouter();
   const [isRefreshing, startRefresh] = useTransition();
+  const jobs = useParseJobUpdates(initialJobs, () => startRefresh(() => router.refresh()));
 
   const filteredItems = useMemo(() => {
     const normalizedTitleFilter = titleFilter.trim().toLocaleLowerCase();
@@ -114,42 +122,14 @@ export function RecipeOpsTable({
   const selectedCount = selectedRecipeIds.length;
   const targetRecipeIds = selectedCount > 0 ? selectedRecipeIds : filteredIds;
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-      setSelectedRecipeIds([]);
-    } else if (state.status === "error") {
-      toast.error(state.message);
-    }
-  }, [state]);
+  useActionResult(state, (result) => {
+    notify(result);
+    if (result.status === "success") setSelectedRecipeIds([]);
+  });
 
-  useEffect(() => {
-    if (cancelState.status === "success") {
-      toast.success(cancelState.message);
-    } else if (cancelState.status === "error") {
-      toast.error(cancelState.message);
-    }
-  }, [cancelState]);
+  useActionResult(cancelState, notify);
 
-  useEffect(() => {
-    if (resumeState.status === "success") {
-      toast.success(resumeState.message);
-    } else if (resumeState.status === "error") {
-      toast.error(resumeState.message);
-    }
-  }, [resumeState]);
-
-  useEffect(() => {
-    if (!jobs.some((job) => job.canCancel || job.canResume)) {
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      router.refresh();
-    }, 15000);
-
-    return () => window.clearInterval(timer);
-  }, [jobs, router]);
+  useActionResult(resumeState, notify);
 
   useEffect(() => {
     setPage(1);
@@ -199,6 +179,7 @@ export function RecipeOpsTable({
             </label>
             <label className="space-y-2">
               <select
+                aria-label="Filter by board"
                 value={boardFilter}
                 onChange={(event) => setBoardFilter(event.target.value)}
                 className="h-11 w-full rounded-full border border-border bg-background/90 px-4 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
@@ -213,6 +194,7 @@ export function RecipeOpsTable({
             </label>
             <label className="space-y-2">
               <select
+                aria-label="Filter by status"
                 value={statusFilter}
                 onChange={(event) => setStatusFilter(event.target.value)}
                 className="h-11 w-full rounded-full border border-border bg-background/90 px-4 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
@@ -229,6 +211,11 @@ export function RecipeOpsTable({
 
           <form
             action={formAction}
+            onSubmit={(event) => {
+              if (selectedCount > 0) return;
+              const count = targetRecipeIds.length;
+              if (!window.confirm(`Nothing is selected. Re-parse all ${count} ${count === 1 ? "recipe" : "recipes"} matching these filters? This uses AI credits.`)) event.preventDefault();
+            }}
             className="flex flex-col gap-3 sm:flex-row sm:items-center"
           >
             <input
@@ -333,7 +320,7 @@ export function RecipeOpsTable({
               <TableCell>
                 <StatusBadge status={item.status} />
               </TableCell>
-              <TableCell>{formatDate(item.updatedAt)}</TableCell>
+              <TableCell><LocalDateTime value={item.updatedAt} /></TableCell>
               <TableCell className="text-right">
                 <Link
                   href={`/settings/recipes/${item.recipeId}`}
@@ -429,7 +416,7 @@ function RecipeOpsMobileCard({
             <p className="mt-2 text-xs leading-5 text-muted-foreground">{statusDetail}</p>
           ) : null}
           <div className="mt-3 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>Updated {formatDate(item.updatedAt)}</span>
+            <span>Updated <LocalDateTime value={item.updatedAt} /></span>
             <Link
               href={`/settings/recipes/${item.recipeId}`}
               className="shrink-0 font-medium text-foreground underline underline-offset-4"
@@ -489,7 +476,7 @@ function RecipeParseJobsPanel({
             <div>
               <h3 className="font-medium">Current bulk parse job</h3>
               <p className="text-sm text-muted-foreground">
-                Refresh to check progress or cancel the active parse immediately.
+                Progress updates while this page is open. You can cancel the active parse immediately.
               </p>
             </div>
             <Button type="button" variant="outline" onClick={onRefresh} disabled={refreshing}>
@@ -511,7 +498,7 @@ function RecipeParseJobsPanel({
                   <JobPhase status={job.status} phase={job.currentPhase} />
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  Requested by {job.requestedByLabel} on {formatDate(job.createdAt)}
+                  Requested by {job.requestedByLabel} on <LocalDateTime value={job.createdAt} />
                 </p>
                 <p className="text-sm">
                   {job.processedRecipes}/{job.totalRecipes} processed ({job.percentComplete}%)
@@ -522,7 +509,7 @@ function RecipeParseJobsPanel({
                 </p>
                 {job.lastHeartbeatAt ? (
                   <p className="text-xs text-muted-foreground">
-                    Last update {formatDate(job.lastHeartbeatAt)}
+                    Last update <LocalDateTime value={job.lastHeartbeatAt} />
                   </p>
                 ) : null}
                 {job.lastError ? (
@@ -583,7 +570,7 @@ function RecentJobsDialog({ jobs }: { jobs: RecipeParseJobSummary[] }) {
                 <div className="flex items-center gap-2">
                   <StatusPill status={job.status} />
                   <span className="text-xs text-muted-foreground">
-                    Ran {formatDate(job.startedAt ?? job.createdAt)}
+                    Ran <LocalDateTime value={job.startedAt ?? job.createdAt} />
                   </span>
                 </div>
                 <span className="text-xs text-muted-foreground">{job.totalRecipes} recipes</span>

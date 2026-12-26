@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 
 import { Icon } from "@/components/ui/icon";
 
@@ -73,6 +74,7 @@ export function FeedPullToRefresh({
       void onRefresh()
         .catch((error: unknown) => {
           console.error("Unable to refresh feed.", error);
+          toast.error("Couldn't refresh recipes. Try again.");
         })
         .finally(() => {
           setPullDistance(0);

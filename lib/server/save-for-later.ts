@@ -10,8 +10,18 @@ import type { openDatabase } from "@/lib/server/database";
 
 type DatabaseHandle = Awaited<ReturnType<typeof openDatabase>>["db"];
 
-/** Renames the original built-in collection without losing its recipe memberships. */
+const ensuredHouseholds = new Set<string>();
+
+/** Checks a kitchen's built-in collection once per server instance, so reads do not pay for it every time. */
 export async function ensureSavedForLaterTag(db: DatabaseHandle, householdId: string) {
+  const key = [process.env.TURSO_DATABASE_URL, process.env.SQLITE_PATH, householdId].join("|");
+  if (ensuredHouseholds.has(key)) return;
+  await createSavedForLaterTag(db, householdId);
+  ensuredHouseholds.add(key);
+}
+
+/** Creates the collection if missing, and renames the original one without losing its recipe memberships. */
+export async function createSavedForLaterTag(db: DatabaseHandle, householdId: string) {
   const now = new Date().toISOString();
   const tags = await db.query.recipeTags.findMany({
     where: (table, { and, eq, inArray }) => and(

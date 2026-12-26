@@ -2,6 +2,7 @@
 
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -10,26 +11,33 @@ import {
 
 import { FeedSearch } from "@/components/feed-search";
 import { FeedFilters } from "@/components/feed-filters";
+import { FeedLoadError } from "@/components/feed-load-error";
 import { HomeFeed } from "@/components/home-feed";
 import { FeedPullToRefresh } from "@/components/feed-pull-to-refresh";
 import {
   cacheFeedPage,
   cacheFeedScrollPosition,
-  getCachedFeed,
   getFeedCacheKey,
+  persistFeed,
+  restoreFeed,
 } from "@/lib/feed-cache";
+import { fetchFeedPage, refreshFeedCards } from "@/lib/feed-client";
 import {
   appendFeedFilters,
   defaultFeedFilters,
   getFeedFilterSummary,
+  readFeedFilters,
   type FeedFilters as FeedFiltersValue,
 } from "@/lib/feed-filters";
 import type { FeedPinsPage } from "@/types/view-models";
 
 const SEARCH_DEBOUNCE_MS = 350;
-const LAST_HOME_FEED_QUERY_KEY = "food-picker:last-home-feed-query";
+const NEAR_TOP_PX = 200;
+
+type FeedView = { query: string; filters: FeedFiltersValue; page: FeedPinsPage };
 
 type HomeFeedShellProps = {
+  householdId: string;
   initialPage: FeedPinsPage;
   initialQuery: string;
   initialFilters?: FeedFiltersValue;
@@ -38,219 +46,149 @@ type HomeFeedShellProps = {
 };
 
 export function HomeFeedShell({
+  householdId,
   initialPage,
   initialQuery,
   initialFilters = defaultFeedFilters,
   tagId,
   header,
 }: HomeFeedShellProps) {
-  const normalizedInitialQuery = initialQuery.trim();
-  const [inputValue, setInputValue] = useState(normalizedInitialQuery);
-  const [activeQuery, setActiveQuery] = useState(normalizedInitialQuery);
+  // The page on screen always stays together with the search that produced it.
+  const [view, setView] = useState<FeedView>({
+    query: initialQuery.trim(),
+    filters: initialFilters,
+    page: initialPage,
+  });
+  const [inputValue, setInputValue] = useState(view.query);
   const [activeFilters, setActiveFilters] = useState(initialFilters);
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
-  const [page, setPage] = useState(initialPage);
   const [isSearching, setIsSearching] = useState(false);
-  const searchAbortRef = useRef<AbortController | null>(null);
-  const restoredPageRef = useRef<FeedPinsPage | null>(null);
-  const cacheKey = getFeedCacheKey(activeQuery, tagId, activeFilters);
-  const cachedFeed = getCachedFeed(cacheKey);
+  const [failedSearch, setFailedSearch] = useState<Pick<FeedView, "query" | "filters"> | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const debounceRef = useRef<number | null>(null);
+  const appliedPageRef = useRef<FeedPinsPage | null>(null);
+  const pendingScrollRef = useRef<number | null>(null);
+  const cacheKey = getFeedCacheKey({ householdId, tagId, query: view.query, filters: view.filters });
   const filterSummary = getFeedFilterSummary(activeFilters);
 
-  useLayoutEffect(() => {
-    const nextCachedFeed = getCachedFeed(
-      getFeedCacheKey(normalizedInitialQuery, tagId, initialFilters),
-    );
+  const cancelRequest = useCallback(() => {
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }, []);
 
-    searchAbortRef.current?.abort();
-    searchAbortRef.current = null;
-    setInputValue(normalizedInitialQuery);
-    setActiveQuery(normalizedInitialQuery);
-    setActiveFilters(initialFilters);
-    restoredPageRef.current = nextCachedFeed?.page ?? null;
-    setPage(nextCachedFeed?.page ?? initialPage);
+  const showView = useCallback((nextView: FeedView) => {
+    cancelRequest();
+    setView(nextView);
+    setInputValue(nextView.query);
+    setActiveFilters(nextView.filters);
     setIsSearching(false);
-  }, [initialFilters, initialPage, normalizedInitialQuery, tagId]);
+    setFailedSearch(null);
+  }, [cancelRequest]);
 
-  useEffect(() => {
-    if (tagId) {
-      return;
-    }
-
-    if (!activeQuery) {
-      window.localStorage.removeItem(LAST_HOME_FEED_QUERY_KEY);
-      return;
-    }
-
-    window.localStorage.setItem(LAST_HOME_FEED_QUERY_KEY, activeQuery);
-  }, [activeQuery, tagId]);
-
-  useEffect(() => {
-    if (tagId || normalizedInitialQuery) {
-      return;
-    }
-
-    // A cached unfiltered feed belongs to the current URL. Prefer it over a
-    // previous search so browser back restores the exact feed the user left.
-    if (getCachedFeed(getFeedCacheKey("", undefined, initialFilters))) {
-      return;
-    }
-
-    const savedQuery = getSavedHomeFeedQuery();
-    if (!savedQuery) {
-      return;
-    }
-
-    setInputValue(savedQuery);
-    setActiveQuery(savedQuery);
+  const search = useCallback(async (query: string, filters: FeedFiltersValue) => {
+    cancelRequest();
     const controller = new AbortController();
-    searchAbortRef.current = controller;
-    syncUrl(savedQuery, initialFilters);
-
-    const cachedSavedFeed = getCachedFeed(
-      getFeedCacheKey(savedQuery, undefined, initialFilters),
-    );
-    if (cachedSavedFeed) {
-      setPage(cachedSavedFeed.page);
-      setIsSearching(false);
-      return () => {
-        controller.abort();
-        if (searchAbortRef.current === controller) {
-          searchAbortRef.current = null;
-        }
-      };
-    }
-
+    requestRef.current = controller;
     setIsSearching(true);
-    void fetchSearchPage(savedQuery, initialFilters, controller.signal)
-      .then((nextPage) => {
-        if (controller.signal.aborted) {
-          return;
-        }
+    setFailedSearch(null);
+    syncUrl(query, filters);
 
-        setPage(nextPage);
+    try {
+      const page = await fetchFeedPage({ query, filters, tagId, signal: controller.signal });
+      if (!controller.signal.aborted) setView({ query, filters, page });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("Unable to load the feed.", error);
+      setFailedSearch({ query, filters });
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
         setIsSearching(false);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-
-        setIsSearching(false);
-        console.error("Unable to restore feed search.", error);
-      });
-
-    return () => {
-      controller.abort();
-      if (searchAbortRef.current === controller) {
-        searchAbortRef.current = null;
       }
-    };
-  }, [initialFilters, normalizedInitialQuery, tagId]);
-
-  useEffect(() => {
-    if (restoredPageRef.current) {
-      if (page !== restoredPageRef.current) {
-        return;
-      }
-
-      restoredPageRef.current = null;
     }
-
-    cacheFeedPage(getFeedCacheKey(activeQuery, tagId, activeFilters), page);
-  }, [activeFilters, activeQuery, page, tagId]);
+  }, [cancelRequest, tagId]);
 
   useLayoutEffect(() => {
-    if (!cachedFeed || cachedFeed.scrollY === 0) {
+    if (appliedPageRef.current === initialPage) return;
+    const isFirstPage = appliedPageRef.current === null;
+    appliedPageRef.current = initialPage;
+    const serverView = { query: initialQuery.trim(), filters: initialFilters, page: initialPage };
+    const serverKey = getFeedCacheKey({ householdId, tagId, ...serverView });
+
+    if (!isFirstPage) {
+      const isBusy = requestRef.current !== null || debounceRef.current !== null;
+      if (serverKey === cacheKey && (isBusy || window.scrollY > NEAR_TOP_PX)) {
+        setView((current) => ({ ...current, page: refreshFeedCards(current.page, initialPage) }));
+      } else {
+        showView(serverView);
+      }
       return;
     }
+
+    // Searching edits the URL in place, so after going back the server data can
+    // still be for the search the reader started from.
+    const params = new URLSearchParams(window.location.search);
+    const query = params.get("q")?.trim() ?? "";
+    const filters = readFeedFilters(Object.fromEntries(params));
+    const urlKey = getFeedCacheKey({ householdId, tagId, query, filters });
+    const restored = restoreFeed(urlKey, initialPage.generatedAt);
+    if (restored) {
+      pendingScrollRef.current = restored.scrollY;
+      showView({ query, filters, page: restored.page });
+    } else if (urlKey !== serverKey) {
+      setInputValue(query);
+      setActiveFilters(filters);
+      void search(query, filters);
+    }
+  }, [cacheKey, householdId, initialFilters, initialPage, initialQuery, search, showView, tagId]);
+
+  useEffect(() => {
+    cacheFeedPage(cacheKey, view.page);
+  }, [cacheKey, view.page]);
+
+  useLayoutEffect(() => {
+    const top = pendingScrollRef.current;
+    if (!top) return;
 
     const frame = window.requestAnimationFrame(() => {
-      window.scrollTo({ top: cachedFeed.scrollY, behavior: "instant" });
+      pendingScrollRef.current = null;
+      window.scrollTo({ top, behavior: "instant" });
     });
-
     return () => window.cancelAnimationFrame(frame);
-  }, [cacheKey, cachedFeed]);
+  }, [view]);
 
-  useEffect(() => {
-    let frame: number | null = null;
-
+  // Layout effects are removed before the next route scrolls to its own top.
+  useLayoutEffect(() => {
     function saveScrollPosition() {
-      if (frame !== null) {
-        return;
-      }
-
-      frame = window.requestAnimationFrame(() => {
-        cacheFeedScrollPosition(cacheKey, window.scrollY);
-        frame = null;
-      });
+      cacheFeedScrollPosition(cacheKey, window.scrollY);
     }
 
+    function saveForDocumentBack() {
+      persistFeed(cacheKey);
+    }
+
+    saveScrollPosition();
     window.addEventListener("scroll", saveScrollPosition, { passive: true });
+    window.addEventListener("pagehide", saveForDocumentBack);
 
     return () => {
       window.removeEventListener("scroll", saveScrollPosition);
-      if (frame !== null) {
-        window.cancelAnimationFrame(frame);
-      }
-      cacheFeedScrollPosition(cacheKey, window.scrollY);
+      window.removeEventListener("pagehide", saveForDocumentBack);
     };
   }, [cacheKey]);
 
   useEffect(() => {
-    const trimmedValue = inputValue.trim();
-
-    if (trimmedValue !== activeQuery && searchAbortRef.current) {
-      searchAbortRef.current.abort();
-      searchAbortRef.current = null;
-    }
-
-    const timeout = window.setTimeout(() => {
-      if (trimmedValue === activeQuery) {
-        syncUrl(trimmedValue, activeFilters);
-        return;
-      }
-
-      searchAbortRef.current?.abort();
-      const controller = new AbortController();
-      searchAbortRef.current = controller;
-      setIsSearching(true);
-      syncUrl(trimmedValue, activeFilters);
-
-      void fetchSearchPage(
-        trimmedValue,
-        activeFilters,
-        controller.signal,
-        tagId,
-      )
-        .then((nextPage) => {
-          if (controller.signal.aborted) {
-            return;
-          }
-
-          setPage(nextPage);
-          setActiveQuery(trimmedValue);
-          setIsSearching(false);
-        })
-        .catch((error: unknown) => {
-          if (controller.signal.aborted) {
-            return;
-          }
-
-          setIsSearching(false);
-          console.error("Unable to refresh feed search.", error);
-        });
-    }, SEARCH_DEBOUNCE_MS);
-
     return () => {
-      window.clearTimeout(timeout);
+      // An interrupted first load has to run again if this component is reused.
+      if (requestRef.current) appliedPageRef.current = null;
+      cancelRequest();
     };
-  }, [activeFilters, activeQuery, inputValue, tagId]);
+  }, [cancelRequest]);
 
-  useEffect(() => {
-    return () => {
-      searchAbortRef.current?.abort();
-    };
+  const handlePageChange = useCallback((page: FeedPinsPage) => {
+    setView((current) => ({ ...current, page }));
   }, []);
 
   return (
@@ -264,16 +202,21 @@ export function HomeFeedShell({
         }
       >
         {header ? <div className="mb-6">{header}</div> : null}
-        <HomeFeed
-          initialItems={page.items}
-          initialCursor={page.nextCursor}
-          initialHasMore={page.hasMore}
-          query={activeQuery}
-          filters={activeFilters}
-          tagId={tagId}
-          isSearching={isSearching}
-          onPageChange={setPage}
-        />
+        {failedSearch ? (
+          <FeedLoadError
+            message="Couldn't load recipes."
+            onRetry={() => void search(failedSearch.query, failedSearch.filters)}
+          />
+        ) : (
+          <HomeFeed
+            page={view.page}
+            query={view.query}
+            filters={view.filters}
+            tagId={tagId}
+            isSearching={isSearching}
+            onPageChange={handlePageChange}
+          />
+        )}
       </div>
       <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top)+4.75rem+var(--pinterest-sync-indicator-height))] z-30 px-3 md:top-auto md:bottom-4 md:px-0">
         <div className="mx-auto max-w-md">
@@ -311,75 +254,48 @@ export function HomeFeedShell({
   );
 
   function handleSearchChange(nextValue: string) {
-    searchAbortRef.current?.abort();
-    searchAbortRef.current = null;
+    cancelRequest();
     setInputValue(nextValue);
-    setIsSearching(nextValue.trim() !== activeQuery);
-  }
+    setFailedSearch(null);
 
-  async function refreshFeed() {
-    searchAbortRef.current?.abort();
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-
-    try {
-      const nextPage = await fetchSearchPage(
-        activeQuery,
-        activeFilters,
-        controller.signal,
-        tagId,
-      );
-
-      if (!controller.signal.aborted) {
-        setPage(nextPage);
-      }
-    } finally {
-      if (searchAbortRef.current === controller) {
-        searchAbortRef.current = null;
-      }
-    }
-  }
-
-  function handleFiltersApply(nextFilters: FeedFiltersValue) {
-    searchAbortRef.current?.abort();
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-    const nextQuery = inputValue.trim();
-    const nextCacheKey = getFeedCacheKey(nextQuery, tagId, nextFilters);
-    setActiveFilters(nextFilters);
-    setActiveQuery(nextQuery);
-    syncUrl(nextQuery, nextFilters);
-
-    const cached = getCachedFeed(nextCacheKey);
-    if (cached) {
-      setPage(cached.page);
+    const query = nextValue.trim();
+    if (query === view.query && activeFilters === view.filters) {
       setIsSearching(false);
+      syncUrl(view.query, view.filters);
       return;
     }
 
     setIsSearching(true);
-    void fetchSearchPage(nextQuery, nextFilters, controller.signal, tagId)
-      .then((nextPage) => {
-        if (!controller.signal.aborted) {
-          setPage(nextPage);
-          setIsSearching(false);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setIsSearching(false);
-          console.error("Unable to refresh feed filters.", error);
-        }
+    debounceRef.current = window.setTimeout(() => void search(query, activeFilters), SEARCH_DEBOUNCE_MS);
+  }
+
+  async function refreshFeed() {
+    if (isSearching) return;
+    if (failedSearch) return await search(failedSearch.query, failedSearch.filters);
+
+    cancelRequest();
+    const controller = new AbortController();
+    requestRef.current = controller;
+
+    try {
+      const page = await fetchFeedPage({
+        query: view.query,
+        filters: view.filters,
+        tagId,
+        signal: controller.signal,
       });
+      if (!controller.signal.aborted) showView({ ...view, page });
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null;
+    }
   }
-}
 
-function getSavedHomeFeedQuery(tagId?: string) {
-  if (tagId || typeof window === "undefined") {
-    return "";
+  function handleFiltersApply(nextFilters: FeedFiltersValue) {
+    setActiveFilters(nextFilters);
+    void search(inputValue.trim(), nextFilters);
   }
-
-  return window.localStorage.getItem(LAST_HOME_FEED_QUERY_KEY)?.trim() ?? "";
 }
 
 function syncUrl(query: string, filters: FeedFiltersValue) {
@@ -401,33 +317,4 @@ function syncUrl(query: string, filters: FeedFiltersValue) {
   if (nextHref !== currentHref) {
     window.history.replaceState(window.history.state, "", nextHref);
   }
-}
-
-async function fetchSearchPage(
-  query: string,
-  filters: FeedFiltersValue,
-  signal: AbortSignal,
-  tagId?: string,
-): Promise<FeedPinsPage> {
-  const params = new URLSearchParams();
-
-  if (query) {
-    params.set("q", query);
-  }
-  if (tagId) {
-    params.set("tagId", tagId);
-  }
-  appendFeedFilters(params, filters);
-
-  const response = await fetch(`/api/feed?${params.toString()}`, {
-    method: "GET",
-    cache: "no-store",
-    signal,
-  });
-
-  if (!response.ok) {
-    throw new Error(`Feed request failed with status ${response.status}`);
-  }
-
-  return (await response.json()) as FeedPinsPage;
 }

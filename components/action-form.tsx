@@ -1,13 +1,14 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useActionState, useEffect } from "react";
+import { useActionState } from "react";
 import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { useActionResult } from "@/components/use-action-result";
 import { type ActionState } from "@/lib/actions/types";
 
 const initialActionState: ActionState = {
@@ -23,6 +24,7 @@ export function ActionForm({
   buttonSize,
   buttonClassName,
   className,
+  confirmMessage,
 }: {
   action: (state: ActionState, formData: FormData) => Promise<ActionState>;
   fields?: Record<string, string>;
@@ -31,22 +33,30 @@ export function ActionForm({
   buttonSize?: ButtonProps["size"];
   buttonClassName?: string;
   className?: string;
+  /** Asks before submitting. Use for destructive or costly actions. */
+  confirmMessage?: string;
 }) {
   const [state, formAction] = useActionState(action, initialActionState);
   const router = useRouter();
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-      const redirectTo = state.data?.redirectTo;
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
+      const redirectTo = result.data?.redirectTo;
       if (typeof redirectTo === "string") router.push(redirectTo);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [router, state]);
+  });
 
   return (
-    <form action={formAction} className={className}>
+    <form
+      action={formAction}
+      className={className}
+      onSubmit={(event) => {
+        if (confirmMessage && !window.confirm(confirmMessage)) event.preventDefault();
+      }}
+    >
       {Object.entries(fields ?? {}).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}

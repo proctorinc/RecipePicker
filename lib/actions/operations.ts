@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { auth } from "@clerk/nextjs/server";
 import { put } from "@vercel/blob";
 import { cookies } from "next/headers";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import {
   ADMIN_ROLE_OVERRIDE_COOKIE,
@@ -14,13 +14,13 @@ import {
   normalizeRoleOverride,
   normalizeSubscriptionTier,
   requireAdminAccess,
+  requireOwnerOrAdminSettingsAccess,
   upsertUserSubscriptionTier,
 } from "@/lib/server/access";
-import { addMemberToHousehold, requireHouseholdContext, requireHouseholdRole } from "@/lib/server/auth";
+import { joinHouseholdWithInvite, requireHouseholdContext, requireHouseholdRole } from "@/lib/server/auth";
 import { openDatabase } from "@/lib/server/database";
 import {
   householdInvites,
-  householdMembers,
   households,
   householdRecipeExtractionFeedback,
   householdRecipeEvents,
@@ -44,9 +44,7 @@ import {
 import {
   createCanonicalIngredient,
   normalizeIngredientKey,
-  normalizeAttributes,
   upsertReviewedIngredientMapping,
-  type IngredientKind,
 } from "@/lib/server/ingredient-normalization";
 import {
   disconnectHouseholdAiConnection,
@@ -58,13 +56,14 @@ import {
   upsertHouseholdAiConnection,
 } from "@/lib/server/ai-provider";
 import { getIngredientAiParses } from "@/lib/server/ingredient-ai";
+import { UserFacingError } from "@/lib/server/errors";
 import { logAudit, logError, withActionLogging } from "@/lib/server/logger";
 import { resolveRecipeImageSources } from "@/lib/recipe-image-sources";
 import {
   SAVE_FOR_LATER_TAG_NORMALIZED_NAME,
 } from "@/lib/recipe-tags";
-import { ensureSavedForLaterTag } from "@/lib/server/save-for-later";
-import { formatIngredientMeasurements, formatIngredientOriginalText, parseAmountText } from "@/lib/ingredient-parsing";
+import { createSavedForLaterTag } from "@/lib/server/save-for-later";
+import { formatIngredientMeasurements, parseAmountText } from "@/lib/ingredient-parsing";
 import {
   disconnectPinterestConnection,
   setPinterestConnectionAutoSyncEnabled,
@@ -80,12 +79,19 @@ import { getRecipeHouseholdPinId } from "@/lib/server/queries";
 import { extractRecipes } from "@/lib/server/extract";
 import { derivePinStatus } from "@/lib/server/status";
 import { createCustomRecipe, publishPersonalRecipe } from "@/lib/server/custom-recipe";
-import { revalidateAll, recipeScopedPaths, toErrorState, toOptionalString } from "@/lib/actions/helpers";
+import { deleteUploadedImage, getBlobCredentials } from "@/lib/server/media";
+import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limits";
+import { revalidateAll, toErrorState, toOptionalString } from "@/lib/actions/helpers";
 import { expandDayRange, getTodayDayString, isValidDayString } from "@/lib/utils";
 import type { ActionState } from "@/lib/actions/types";
-import type { IngredientReviewSuggestionView, RecipeExtractionFeedbackCategory } from "@/types/view-models";
+import type { RecipeExtractionFeedbackCategory } from "@/types/view-models";
 
-type DatabaseHandle = Awaited<ReturnType<typeof openDatabase>>["db"];
+type OpenDatabase = Awaited<ReturnType<typeof openDatabase>>;
+type DatabaseExecutor = OpenDatabase["db"] | Parameters<Parameters<OpenDatabase["sqlite"]["transaction"]>[0]>[0];
+
+function recipePaths(recipeId: string) {
+  return ["/", `/recipe/${recipeId}`, `/settings/recipes/${recipeId}`];
+}
 
 function parseRecipeTags(value: FormDataEntryValue | null) {
   if (value === null) return [];
@@ -127,21 +133,26 @@ async function replaceRecipeTags(
   },
 ) {
   await transaction.transaction(async (tx) => {
-    const tagIds: string[] = [];
-    for (const tag of input.tags) {
+    const names = input.tags.map((tag) => tag.normalizedName);
+    const owned = { householdId: input.householdId, createdAt: input.now, updatedAt: input.now };
+    if (names.length > 0) {
       await tx.insert(recipeTags)
-        .values({ householdId: input.householdId, name: tag.name, normalizedName: tag.normalizedName, createdAt: input.now, updatedAt: input.now })
+        .values(input.tags.map((tag) => ({ ...owned, name: tag.name, normalizedName: tag.normalizedName })))
         .onConflictDoNothing()
         .run();
-      const storedTags = await tx.all<{ tag_id: string }>(sql`SELECT tag_id FROM recipe_tags WHERE household_id = ${input.householdId} AND normalized_name = ${tag.normalizedName} LIMIT 1`);
-      if (storedTags[0]) tagIds.push(storedTags[0].tag_id);
     }
+    const storedTags = names.length > 0
+      ? await tx.query.recipeTags.findMany({
+        where: (table, { and, eq, inArray }) => and(eq(table.householdId, input.householdId), inArray(table.normalizedName, names)),
+        columns: { tagId: true },
+      })
+      : [];
     await tx.delete(recipeTagMemberships)
       .where(and(eq(recipeTagMemberships.recipeId, input.recipeId), eq(recipeTagMemberships.householdId, input.householdId)))
       .run();
-    if (tagIds.length > 0) {
+    if (storedTags.length > 0) {
       await tx.insert(recipeTagMemberships)
-        .values(tagIds.map((tagId) => ({ householdId: input.householdId, recipeId: input.recipeId, tagId, createdAt: input.now, updatedAt: input.now })))
+        .values(storedTags.map(({ tagId }) => ({ ...owned, recipeId: input.recipeId, tagId })))
         .run();
     }
     await tx.run(sql`DELETE FROM recipe_tags WHERE household_id = ${input.householdId} AND normalized_name != ${SAVE_FOR_LATER_TAG_NORMALIZED_NAME} AND NOT EXISTS (SELECT 1 FROM recipe_tag_memberships WHERE recipe_tag_memberships.tag_id = recipe_tags.tag_id)`);
@@ -175,7 +186,7 @@ export const saveRecipeTagsAction = withActionLogging(
       } finally {
         await sqlite.close();
       }
-      revalidateAll(recipeScopedPaths(undefined, recipeId).concat("/tags"));
+      revalidateAll([...recipePaths(recipeId), "/tags"]);
       return { status: "success", message: "Recipe tags saved." };
     } catch (error) {
       logError("recipe.tags_update_failed", error, {
@@ -217,14 +228,18 @@ export const toggleSaveForLaterAction = withActionLogging(
         if (!recipe) return { status: "error", message: "Recipe not found." };
 
         const now = new Date().toISOString();
-        await ensureSavedForLaterTag(db, context.householdId);
-        const tag = await db.query.recipeTags.findFirst({
+        const findTag = () => db.query.recipeTags.findFirst({
           where: (table, { and, eq }) => and(
             eq(table.householdId, context.householdId),
             eq(table.normalizedName, SAVE_FOR_LATER_TAG_NORMALIZED_NAME),
           ),
           columns: { tagId: true },
         });
+        let tag = await findTag();
+        if (!tag) {
+          await createSavedForLaterTag(db, context.householdId);
+          tag = await findTag();
+        }
         if (!tag) throw new Error("Saved for later collection is unavailable.");
         const membership = await db.query.recipeTagMemberships.findFirst({
           where: (table, { and, eq }) => and(
@@ -245,7 +260,7 @@ export const toggleSaveForLaterAction = withActionLogging(
             .onConflictDoNothing()
             .run();
         }
-        revalidateAll(recipeScopedPaths(undefined, recipeId).concat("/tags"));
+        revalidateAll([...recipePaths(recipeId), "/tags"]);
         return { status: "success", message: saved ? "Saved for later." : "Removed from Saved for later." };
       } finally {
         await sqlite.close();
@@ -302,10 +317,14 @@ export const createCustomRecipeAction = withActionLogging(
         imageFile,
         imageUrl,
       });
-      revalidateAll(recipeScopedPaths(undefined, result.recipeId));
+      revalidateAll(recipePaths(result.recipeId));
       return {
         status: "success",
-        message: boardId ? "Recipe published to Pinterest and added to your library." : "Personal recipe saved to your library.",
+        message: result.publishError
+          ? `Recipe saved, but not published. ${result.publishError}`
+          : result.published
+            ? "Recipe published to Pinterest and added to your library."
+            : "Personal recipe saved to your library.",
         data: { recipeId: result.recipeId },
       };
     } catch (error) {
@@ -328,7 +347,7 @@ export const publishPersonalRecipeAction = withActionLogging(
     try {
       const context = await requireHouseholdContext();
       await publishPersonalRecipe({ householdId: context.householdId, recipeId, boardId });
-      revalidateAll(recipeScopedPaths(undefined, recipeId));
+      revalidateAll(recipePaths(recipeId));
       return { status: "success", message: "Recipe published to Pinterest." };
     } catch (error) {
       return toErrorState(error, "Unable to publish this recipe.");
@@ -428,7 +447,7 @@ export const toggleRecipeFlagAction = withActionLogging(
           ))
           .run();
 
-        revalidateAll(recipeScopedPaths(undefined, recipeId));
+        revalidateAll(recipePaths(recipeId));
         return {
           status: "success",
           message: isFlagged ? "Recipe flagged for follow-up." : "Recipe flag removed.",
@@ -463,7 +482,7 @@ export const rerunRecipesAction = withActionLogging(
   }
 
   try {
-    const context = await requireHouseholdContext();
+    const { household: context } = await requireOwnerOrAdminSettingsAccess();
     const result = await createRecipeParseJob({
       householdId: context.householdId,
       requestedByClerkUserId: context.clerkUserId,
@@ -490,7 +509,7 @@ export const rerunRecipesAction = withActionLogging(
       throw error;
     }
 
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/recipes"]);
     return {
       status: "success",
       message: `Started a background parse job for ${result.totalRecipes} recipes.`,
@@ -524,7 +543,7 @@ export const cancelRecipeParseJobAction = withActionLogging(
     }
 
     try {
-      const context = await requireHouseholdContext();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess();
       const result = await cancelRecipeParseJob({
         householdId: context.householdId,
         jobId,
@@ -534,7 +553,7 @@ export const cancelRecipeParseJobAction = withActionLogging(
         return { status: "error", message: result.message };
       }
 
-      revalidateAll(recipeScopedPaths());
+      revalidateAll(["/settings/recipes"]);
       return {
         status: "success",
         message: result.message,
@@ -570,7 +589,7 @@ export const resumeRecipeParseJobAction = withActionLogging(
     }
 
     try {
-      const context = await requireHouseholdContext();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess();
       const result = await resumeRecipeParseJob({
         householdId: context.householdId,
         jobId,
@@ -594,7 +613,7 @@ export const resumeRecipeParseJobAction = withActionLogging(
         throw error;
       }
 
-      revalidateAll(recipeScopedPaths());
+      revalidateAll(["/settings/recipes"]);
       return {
         status: "success",
         message: result.message,
@@ -620,48 +639,6 @@ export const resumeRecipeParseJobAction = withActionLogging(
   },
 );
 
-export const createInviteAction = withActionLogging(
-  "action.create_invite",
-  async (_: ActionState, _formData: FormData): Promise<ActionState> => {
-  try {
-    const context = await requireHouseholdRole("owner");
-    const { db, sqlite } = await openDatabase();
-    const token = crypto.randomUUID();
-    const now = new Date();
-
-    try {
-      await db.insert(householdInvites)
-        .values({
-          inviteToken: token,
-          householdId: context.householdId,
-          createdByClerkUserId: context.clerkUserId,
-          createdAt: now.toISOString(),
-          expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-          consumedAt: null,
-          consumedByClerkUserId: null,
-        })
-        .run();
-    } finally {
-      await sqlite.close();
-    }
-
-    logAudit("household.invite_created", {
-      target: {
-        householdId: context.householdId,
-      },
-    });
-
-    revalidateAll(recipeScopedPaths());
-    return {
-      status: "success",
-      message: "Created a fresh kitchen invite link.",
-    };
-  } catch (error) {
-    return toErrorState(error, "Unable to create an invite.");
-  }
-},
-);
-
 export async function createKitchenInviteLinkAction(): Promise<ActionState> {
   try {
     const context = await requireHouseholdRole("owner");
@@ -682,7 +659,7 @@ export async function createKitchenInviteLinkAction(): Promise<ActionState> {
       await sqlite.close();
     }
     logAudit("kitchen.invite_created", { target: { householdId: context.householdId } });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/members"]);
     return { status: "success", message: "Invite link created.", data: { inviteToken: token } };
   } catch (error) {
     return toErrorState(error, "Unable to create an invite link.");
@@ -702,17 +679,27 @@ export async function revokeKitchenInviteAction(inviteToken: string): Promise<Ac
       await sqlite.close();
     }
     logAudit("kitchen.invite_revoked", { target: { householdId: context.householdId, inviteToken } });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/members"]);
     return { status: "success", message: "Invite link revoked." };
   } catch (error) {
     return toErrorState(error, "Unable to revoke the invite link.");
   }
 }
 
-const KITCHEN_LOGO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_KITCHEN_LOGO_BYTES = 5 * 1024 * 1024;
-const REVIEW_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_REVIEW_IMAGE_BYTES = 10 * 1024 * 1024;
+function isAcceptedImage(image: File) {
+  return ALLOWED_UPLOAD_IMAGE_TYPES.includes(image.type) && image.size <= MAX_UPLOAD_BYTES;
+}
+
+async function uploadImage(image: File, pathPrefix: string) {
+  const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg";
+  const uploaded = await put(`${pathPrefix}-${crypto.randomUUID()}.${extension}`, Buffer.from(await image.arrayBuffer()), {
+    access: "public",
+    contentType: image.type,
+    addRandomSuffix: false,
+    ...getBlobCredentials(),
+  });
+  return uploaded.url;
+}
 
 export const updateKitchenNameAction = withActionLogging(
   "action.update_kitchen_name",
@@ -734,7 +721,7 @@ export const updateKitchenNameAction = withActionLogging(
       }
 
       logAudit("kitchen.name_updated", { target: { householdId: context.householdId } });
-      revalidateAll(recipeScopedPaths());
+      revalidateAll(["/settings/members"]);
       return { status: "success", message: "Kitchen name updated." };
     } catch (error) {
       return toErrorState(error, "Unable to update the kitchen name.");
@@ -762,7 +749,7 @@ export const updateKitchenTimeZoneAction = withActionLogging(
         await sqlite.close();
       }
       logAudit("kitchen.time_zone_updated", { target: { householdId: context.householdId }, result: { timeZone } });
-      revalidateAll(recipeScopedPaths());
+      revalidateAll(["/settings/pinterest"]);
       return { status: "success", message: "Kitchen time zone updated." };
     } catch (error) {
       return toErrorState(error, "Unable to update the kitchen time zone.");
@@ -774,51 +761,35 @@ export async function uploadKitchenLogoAction(formData: FormData): Promise<Actio
   const submittedLogo = formData.get("logo");
   const logo = submittedLogo instanceof File && submittedLogo.size > 0 ? submittedLogo : null;
   if (!logo) return { status: "error", message: "Choose an image to upload." };
-  if (!KITCHEN_LOGO_TYPES.has(logo.type) || logo.size > MAX_KITCHEN_LOGO_BYTES) {
-    return { status: "error", message: "Use a JPG, PNG, or WebP logo no larger than 5 MB." };
+  if (!isAcceptedImage(logo)) {
+    return { status: "error", message: `Use a JPG, PNG, or WebP logo no larger than ${MAX_UPLOAD_LABEL}.` };
   }
 
+  let unusedImageUrl: string | null = null;
   try {
     const context = await requireHouseholdRole("owner");
-    const extension = logo.type === "image/png" ? "png" : logo.type === "image/webp" ? "webp" : "jpg";
-    const uploaded = await put(`kitchens/${context.householdId}/logo-${crypto.randomUUID()}.${extension}`, Buffer.from(await logo.arrayBuffer()), {
-      access: "public",
-      contentType: logo.type,
-      addRandomSuffix: false,
-      token: process.env.BLOB_READ_WRITE_TOKEN ?? process.env.RECIPES_BLOB_READ_WRITE_TOKEN,
-      storeId: process.env.BLOB_STORE_ID ?? process.env.RECIPES_BLOB_STORE_ID,
-    });
+    const logoUrl = await uploadImage(logo, `kitchens/${context.householdId}/logo`);
+    unusedImageUrl = logoUrl;
     const { db, sqlite } = await openDatabase();
     try {
-      await db.update(households).set({ logoUrl: uploaded.url, updatedAt: new Date().toISOString() })
+      const household = await db.query.households.findFirst({
+        where: (table, { eq }) => eq(table.householdId, context.householdId),
+        columns: { logoUrl: true },
+      });
+      await db.update(households).set({ logoUrl, updatedAt: new Date().toISOString() })
         .where(eq(households.householdId, context.householdId)).run();
+      unusedImageUrl = household?.logoUrl ?? null;
     } finally {
       await sqlite.close();
     }
     logAudit("kitchen.logo_updated", { target: { householdId: context.householdId } });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/members"]);
     return { status: "success", message: "Kitchen logo updated." };
   } catch (error) {
     return toErrorState(error, "Unable to upload the kitchen logo.");
+  } finally {
+    await deleteUploadedImage(unusedImageUrl);
   }
-}
-
-async function uploadReviewImage(
-  image: File,
-  householdId: string,
-) {
-  const extension = image.type === "image/png" ? "png" : image.type === "image/webp" ? "webp" : "jpg";
-  return put(
-    `reviews/${householdId}/review-${crypto.randomUUID()}.${extension}`,
-    Buffer.from(await image.arrayBuffer()),
-    {
-      access: "public",
-      contentType: image.type,
-      addRandomSuffix: false,
-      token: process.env.BLOB_READ_WRITE_TOKEN ?? process.env.RECIPES_BLOB_READ_WRITE_TOKEN,
-      storeId: process.env.BLOB_STORE_ID ?? process.env.RECIPES_BLOB_STORE_ID,
-    },
-  );
 }
 
 export const disconnectPinterestAction = withActionLogging(
@@ -832,7 +803,7 @@ export const disconnectPinterestAction = withActionLogging(
         householdId: context.householdId,
       },
     });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/pinterest"]);
     return {
       status: "success",
       message: "Disconnected Pinterest for this kitchen.",
@@ -873,16 +844,25 @@ export const saveAiConnectionAction = withActionLogging(
       return { status: "error", message: "Choose a supported model for that provider." };
     }
 
-    const apiKey = newApiKey || (await getStoredHouseholdAiKey(context.householdId));
+    let apiKey = newApiKey;
+    if (!apiKey) {
+      if ((await getStoredAiProvider(context.householdId)) !== rawProvider) {
+        return { status: "error", message: "Enter an API key to connect this provider." };
+      }
+      apiKey = (await getStoredHouseholdAiKey(context.householdId)) ?? "";
+    }
     if (!apiKey) {
       return { status: "error", message: "Enter an API key to connect this provider." };
     }
 
-    const testResult = await testHouseholdAiConnection({
-      provider: rawProvider,
-      model,
-      apiKey,
-    });
+    const testResult = await testHouseholdAiConnection({ provider: rawProvider, model, apiKey });
+
+    if (!testResult.ok) {
+      return {
+        status: "error",
+        message: `${testResult.error ?? "Unable to validate the AI connection."} Your changes were not saved.`,
+      };
+    }
 
     await upsertHouseholdAiConnection({
       householdId: context.householdId,
@@ -891,34 +871,17 @@ export const saveAiConnectionAction = withActionLogging(
       model,
       apiKey,
       connectionStatus: testResult.status,
-      lastTestStatus: testResult.ok ? "success" : "error",
-      lastTestError: testResult.error,
+      lastTestStatus: "success",
+      lastTestError: null,
     });
 
     logAudit("ai.connection_saved", {
-      target: {
-        householdId: context.householdId,
-      },
-      result: {
-        provider: rawProvider,
-        model,
-        testStatus: testResult.status,
-      },
+      target: { householdId: context.householdId },
+      result: { provider: rawProvider, model, testStatus: testResult.status },
     });
 
-    revalidateAll(recipeScopedPaths());
-
-    if (!testResult.ok) {
-      return {
-        status: "error",
-        message: `Unable to validate the AI connection. ${testResult.error ?? ""}`.trim(),
-      };
-    }
-
-    return {
-      status: "success",
-      message: "Saved and validated the kitchen AI connection.",
-    };
+    revalidateAll(["/settings/ai"]);
+    return { status: "success", message: "Saved and validated the kitchen AI connection." };
   } catch (error) {
     return toErrorState(error, "Unable to save the AI connection.");
   }
@@ -934,22 +897,24 @@ export const saveAiConnectionAction = withActionLogging(
   },
 );
 
+async function getStoredAiProvider(householdId: string) {
+  const { db, sqlite } = await openDatabase();
+  try {
+    const connection = await db.query.householdAiConnections.findFirst({
+      where: (table, { eq }) => eq(table.householdId, householdId),
+      columns: { provider: true },
+    });
+    return connection?.provider ?? null;
+  } finally {
+    await sqlite.close();
+  }
+}
+
 export const disconnectAiConnectionAction = withActionLogging(
   "action.disconnect_ai_connection",
   async (_: ActionState, _formData: FormData): Promise<ActionState> => {
   try {
-    const appAccess = await getCurrentUserAccess();
     const context = await requireHouseholdRole("owner");
-
-    if (!canConfigureAi({
-      subscriptionTier: appAccess.subscriptionTier,
-      householdRole: context.role,
-    })) {
-      return {
-        status: "error",
-        message: "Premium is required to configure the shared AI connection.",
-      };
-    }
 
     await disconnectHouseholdAiConnection(context.householdId);
     logAudit("ai.connection_disconnected", {
@@ -957,7 +922,7 @@ export const disconnectAiConnectionAction = withActionLogging(
         householdId: context.householdId,
       },
     });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/ai"]);
     return {
       status: "success",
       message: "Disconnected the kitchen AI connection.",
@@ -989,7 +954,7 @@ export const updateSubscriptionTierAction = withActionLogging(
         subscriptionTier: requestedTier,
       },
     });
-    revalidateAll(recipeScopedPaths());
+    revalidateAll(["/settings/admin"]);
     return {
       status: "success",
       message: `Your subscription tier is now ${requestedTier}.`,
@@ -1072,7 +1037,7 @@ export const setPinterestAutoSyncEnabledAction = withActionLogging(
         },
       });
 
-      revalidateAll(recipeScopedPaths());
+      revalidateAll(["/settings/pinterest"]);
       return {
         status: "success",
         message: enabled
@@ -1108,50 +1073,14 @@ export const joinHouseholdInviteAction = withActionLogging(
       return { status: "error", message: "You need to sign in before joining a kitchen." };
     }
 
-    const { db, sqlite } = await openDatabase();
+    const result = await joinHouseholdWithInvite({ inviteToken, clerkUserId: userId });
 
-    try {
-      const invite = await db.query.householdInvites.findFirst({
-        where: (table, { eq }) => eq(table.inviteToken, inviteToken),
-      });
-
-      if (!invite) {
-        return { status: "error", message: "Invite not found." };
-      }
-
-      if (invite.consumedAt) {
-        return { status: "error", message: "Invite has already been used." };
-      }
-
-      if (new Date(invite.expiresAt).getTime() < Date.now()) {
-        return { status: "error", message: "Invite has expired." };
-      }
-
-      await db.delete(householdMembers).where(eq(householdMembers.clerkUserId, userId)).run();
-      await addMemberToHousehold(invite.householdId, userId, "member");
-
-      await db.update(householdInvites)
-        .set({
-          consumedAt: new Date().toISOString(),
-          consumedByClerkUserId: userId,
-        })
-        .where(eq(householdInvites.inviteToken, inviteToken))
-        .run();
-
-      logAudit("household.invite_joined", {
-        target: {
-          householdId: invite.householdId,
-        },
-      });
-    } finally {
-      await sqlite.close();
+    if (result.status !== "joined" && result.status !== "already_member") {
+      return { status: "error", message: result.message };
     }
 
-    revalidateAll(recipeScopedPaths());
-    return {
-      status: "success",
-      message: "Joined the shared kitchen.",
-    };
+    revalidateAll(["/"]);
+    return { status: "success", message: result.message, data: { redirectTo: "/" } };
   } catch (error) {
     return toErrorState(error, "Unable to join this kitchen.");
   }
@@ -1203,37 +1132,96 @@ export const restoreShoppingCartAction = withActionLogging(
 );
 
 async function getOwnedActiveCart(cartId: string) {
-  const context = await requireHouseholdContext(); const { db, sqlite } = await openDatabase();
-  const cart = await db.query.householdShoppingCarts.findFirst({ where: (table, { and, eq: equals }) => and(equals(table.cartId, cartId), equals(table.householdId, context.householdId), equals(table.status, "active")) });
-  return { context, db, sqlite, cart };
+  const context = await requireHouseholdContext();
+  const { db, sqlite } = await openDatabase();
+  try {
+    const cart = await db.query.householdShoppingCarts.findFirst({
+      where: (table, { and, eq: equals }) => and(equals(table.cartId, cartId), equals(table.householdId, context.householdId), equals(table.status, "active")),
+      columns: { cartId: true },
+    });
+    return { db, sqlite, cart };
+  } catch (error) {
+    await sqlite.close();
+    throw error;
+  }
 }
 
 export const setShoppingCartItemCheckedAction = withActionLogging(
   "action.set_shopping_cart_item_checked",
   async (_: ActionState, formData: FormData): Promise<ActionState> => {
-    const cartId = String(formData.get("cartId") ?? "").trim(); const itemId = String(formData.get("itemId") ?? "").trim(); const checked = String(formData.get("checked")) === "true";
+    const cartId = String(formData.get("cartId") ?? "").trim();
+    const itemId = String(formData.get("itemId") ?? "").trim();
+    const checked = String(formData.get("checked")) === "true";
+    const position = Number(formData.get("sortPosition"));
+    const sortPosition = Number.isInteger(position) && position >= 0 ? position : 0;
     if (!cartId || !itemId) return { status: "error", message: "Cart item details are incomplete." };
-    try { const { db, sqlite, cart } = await getOwnedActiveCart(cartId); try {
-      if (!cart) return { status: "error", message: "This is not the active kitchen cart." };
-      const now = new Date().toISOString();
-      await db.insert(householdShoppingCartItemStates).values({ cartId, itemId, checked, sortPosition: 0, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: [householdShoppingCartItemStates.cartId, householdShoppingCartItemStates.itemId], set: { checked, updatedAt: now } }).run();
-    } finally { await sqlite.close(); } revalidateAll(["/shopping-cart"]); return { status: "success", message: "Cart item updated." }; } catch (error) { return toErrorState(error, "Unable to update the cart item."); }
+
+    try {
+      const { db, sqlite, cart } = await getOwnedActiveCart(cartId);
+      try {
+        if (!cart) return { status: "error", message: "This is not the active kitchen cart." };
+        const now = new Date().toISOString();
+        await db.insert(householdShoppingCartItemStates)
+          .values({ cartId, itemId, checked, sortPosition, createdAt: now, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [householdShoppingCartItemStates.cartId, householdShoppingCartItemStates.itemId],
+            set: { checked, updatedAt: now },
+          })
+          .run();
+      } finally {
+        await sqlite.close();
+      }
+      return { status: "success", message: "Cart item updated." };
+    } catch (error) {
+      return toErrorState(error, "Unable to update the cart item.");
+    }
   },
 );
+
+const MAX_CART_ITEMS = 1000;
 
 export const reorderShoppingCartItemsAction = withActionLogging(
   "action.reorder_shopping_cart_items",
   async (_: ActionState, formData: FormData): Promise<ActionState> => {
     const cartId = String(formData.get("cartId") ?? "").trim();
-    let itemIds: string[] = []; try { const parsed = JSON.parse(String(formData.get("itemIds") ?? "[]")); itemIds = Array.isArray(parsed) ? [...new Set(parsed.filter((item): item is string => typeof item === "string" && item.length > 0))] : []; } catch { /* invalid payload */ }
-    if (!cartId || itemIds.length === 0) return { status: "error", message: "Cart ordering details are incomplete." };
-    try { const { db, sqlite, cart } = await getOwnedActiveCart(cartId); try {
-      if (!cart) return { status: "error", message: "This is not the active kitchen cart." };
-      const now = new Date().toISOString();
-      for (const [sortPosition, itemId] of itemIds.entries()) await db.insert(householdShoppingCartItemStates).values({ cartId, itemId, checked: false, sortPosition, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: [householdShoppingCartItemStates.cartId, householdShoppingCartItemStates.itemId], set: { sortPosition, updatedAt: now } }).run();
-    } finally { await sqlite.close(); } revalidateAll(["/shopping-cart"]); return { status: "success", message: "Cart order saved." }; } catch (error) { return toErrorState(error, "Unable to save cart order."); }
+    const itemIds = parseStringArray(formData.get("itemIds"));
+    const checkedIds = new Set(parseStringArray(formData.get("checkedItemIds")));
+    if (!cartId || itemIds.length === 0 || itemIds.length > MAX_CART_ITEMS) {
+      return { status: "error", message: "Cart ordering details are incomplete." };
+    }
+
+    try {
+      const { db, sqlite, cart } = await getOwnedActiveCart(cartId);
+      try {
+        if (!cart) return { status: "error", message: "This is not the active kitchen cart." };
+        const now = new Date().toISOString();
+        await db.insert(householdShoppingCartItemStates)
+          .values(itemIds.map((itemId, sortPosition) => ({ cartId, itemId, checked: checkedIds.has(itemId), sortPosition, createdAt: now, updatedAt: now })))
+          .onConflictDoUpdate({
+            target: [householdShoppingCartItemStates.cartId, householdShoppingCartItemStates.itemId],
+            set: { sortPosition: sql`excluded.sort_position`, updatedAt: now },
+          })
+          .run();
+      } finally {
+        await sqlite.close();
+      }
+      return { status: "success", message: "Cart order saved." };
+    } catch (error) {
+      return toErrorState(error, "Unable to save cart order.");
+    }
   },
 );
+
+function parseStringArray(value: FormDataEntryValue | string | null) {
+  try {
+    const parsed = JSON.parse(String(value ?? "[]"));
+    return Array.isArray(parsed)
+      ? [...new Set(parsed.filter((item): item is string => typeof item === "string" && item.length > 0))]
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 export const addAlwaysHaveIngredientAction = withActionLogging(
   "action.add_always_have_ingredient",
@@ -1247,10 +1235,20 @@ export const addAlwaysHaveIngredientAction = withActionLogging(
       try {
         const events = await db.query.householdRecipeEvents.findMany({
           where: (table, { and, eq, inArray: datesIn }) => and(eq(table.householdId, context.householdId), datesIn(table.date, dates)),
-          with: { recipe: { with: { recipeInstructions: { with: { ingredients: true } } } } },
+          columns: { recipeId: true },
         });
-        const isInCart = events.some((event) => event.recipe.recipeInstructions?.ingredients.some((ingredient) => ingredient.canonicalIngredientId === canonicalIngredientId));
-        if (!isInCart) return { status: "error", message: "That ingredient is not in the selected shopping cart." };
+        const recipeIds = [...new Set(events.map((event) => event.recipeId))];
+        const [ingredientUse, alternativeUse] = recipeIds.length === 0 ? [] : await Promise.all([
+          db.query.householdRecipeIngredients.findFirst({
+            where: (table, { and, eq, inArray }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId), inArray(table.recipeId, recipeIds)),
+            columns: { ingredientId: true },
+          }),
+          db.query.householdRecipeIngredientAlternatives.findFirst({
+            where: (table, { and, eq, inArray }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId), inArray(table.recipeId, recipeIds)),
+            columns: { alternativeId: true },
+          }),
+        ]);
+        if (!ingredientUse && !alternativeUse) return { status: "error", message: "That ingredient is not in the selected shopping cart." };
         const now = new Date().toISOString();
         await db.insert(householdAlwaysHaveIngredients).values({ householdId: context.householdId, canonicalIngredientId, enabled: true, createdAt: now, updatedAt: now }).onConflictDoUpdate({
           target: [householdAlwaysHaveIngredients.householdId, householdAlwaysHaveIngredients.canonicalIngredientId],
@@ -1321,13 +1319,14 @@ export const reviewIngredientAction = withActionLogging(
   }
 
   try {
-    const context = await requireHouseholdContext();
+    const { household: context } = await requireOwnerOrAdminSettingsAccess();
     const { db, sqlite } = await openDatabase();
 
     try {
       const ingredient = await db.query.householdRecipeIngredients.findFirst({
         where: (table, { and, eq }) =>
           and(eq(table.householdId, context.householdId), eq(table.ingredientId, ingredientId), eq(table.recipeId, recipeId)),
+        with: { measurements: { columns: { amountText: true, unit: true } } },
       });
 
       if (!ingredient) {
@@ -1344,6 +1343,7 @@ export const reviewIngredientAction = withActionLogging(
           aiParseOutcome: null,
           aiParseReason: null,
         }).where(and(eq(householdRecipeIngredients.householdId, context.householdId), eq(householdRecipeIngredients.ingredientId, ingredientId))).run();
+        revalidateAll(["/settings/ingredients"]);
         return { status: "success", message: "Marked as not an ingredient." };
       }
 
@@ -1351,43 +1351,50 @@ export const reviewIngredientAction = withActionLogging(
         return { status: "error", message: "Tell us what the ingredient is before accepting it." };
       }
 
-      const existingCanonical = canonicalIngredientId
-        ? await db.query.householdCanonicalIngredients.findFirst({
-            where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId)),
-            columns: { canonicalIngredientId: true },
-          })
-        : null;
+      if (!measurements) {
+        return { status: "error", message: "The measurements could not be read. Reload the page and try again." };
+      }
+
+      const normalizedPhrase = normalizeIngredientKey(ingredientText);
+      const existingCanonical = await db.query.householdCanonicalIngredients.findFirst({
+        where: (table, { and, eq }) => and(
+          eq(table.householdId, context.householdId),
+          canonicalIngredientId ? eq(table.canonicalIngredientId, canonicalIngredientId) : eq(table.normalizedKey, normalizedPhrase),
+        ),
+        columns: { canonicalIngredientId: true },
+      });
       if (canonicalIngredientId && !existingCanonical) {
         return { status: "error", message: "That existing ingredient is no longer available." };
       }
-      const canonicalIngredient = existingCanonical
-        ? existingCanonical
-        : await createCanonicalIngredient(db, context.householdId, ingredientText, {
+
+      const quantity = resolveIngredientQuantity(measurements, ingredient);
+      await sqlite.transaction(async (tx) => {
+        const canonicalIngredient = existingCanonical
+          ?? await createCanonicalIngredient(tx, context.householdId, ingredientText, {
             ingredientKind: "leaf",
             catalogStatus: "provisional",
           });
-      const normalizedPhrase = normalizeIngredientKey(ingredientText);
-      await upsertReviewedIngredientMapping({
-        db, householdId: context.householdId, normalizedPhrase,
-        canonicalIngredientId: canonicalIngredient.canonicalIngredientId,
-        aliasText: ingredientText === ingredient.originalText ? ingredient.originalText : null,
-        attributes: [],
+        await upsertReviewedIngredientMapping({
+          db: tx, householdId: context.householdId, normalizedPhrase,
+          canonicalIngredientId: canonicalIngredient.canonicalIngredientId,
+          aliasText: ingredientText === ingredient.originalText ? ingredient.originalText : null,
+          attributes: [],
+        });
+        await tx.update(householdRecipeIngredients).set({
+          ...quantity.amount,
+          ingredientText, notes, normalizedIngredientPhrase: normalizedPhrase,
+          canonicalIngredientId: canonicalIngredient.canonicalIngredientId,
+          attributesJson: "[]", matchConfidence: 100, matchedBy: "confirmed_review",
+          aiSuggestionsJson: null, aiParseOutcome: null, aiParseReason: null,
+          normalizationStatus: "confirmed", reviewDisposition: "accepted",
+        }).where(and(eq(householdRecipeIngredients.householdId, context.householdId), eq(householdRecipeIngredients.ingredientId, ingredientId))).run();
+        await replaceIngredientMeasurements(tx, context.householdId, recipeId, [{ ingredientId, measurements: quantity.measurements }]);
       });
-      await db.update(householdRecipeIngredients).set({
-        originalText: ingredient.originalText,
-        amountText: null, amountValue: null, amountMaxValue: null, unit: null,
-        ingredientText, notes, normalizedIngredientPhrase: normalizedPhrase,
-        canonicalIngredientId: canonicalIngredient.canonicalIngredientId,
-        attributesJson: "[]", matchConfidence: 100, matchedBy: "confirmed_review",
-        aiSuggestionsJson: null, aiParseOutcome: null, aiParseReason: null,
-        normalizationStatus: "confirmed", reviewDisposition: "accepted",
-      }).where(and(eq(householdRecipeIngredients.householdId, context.householdId), eq(householdRecipeIngredients.ingredientId, ingredientId))).run();
-      await replaceIngredientMeasurements(db, context.householdId, recipeId, ingredientId, measurements);
     } finally {
       await sqlite.close();
     }
 
-    revalidateAll(recipeScopedPaths(undefined, recipeId).concat("/settings/ingredients"));
+    revalidateAll(["/settings/ingredients", `/recipe/${recipeId}`]);
     return {
       status: "success",
       message: "Ingredient accepted and saved for future imports.",
@@ -1402,11 +1409,6 @@ export const reviewIngredientAction = withActionLogging(
         ingredientId: String(formData.get("ingredientId") ?? "").trim() || null,
         recipeId: String(formData.get("recipeId") ?? "").trim() || null,
       },
-      result: {
-        reviewMode: String(formData.get("reviewMode") ?? "").trim() || null,
-        savePhraseMapping: toChecked(formData.get("savePhraseMapping")),
-        saveAlias: toChecked(formData.get("saveAlias")),
-      },
     }),
   },
 );
@@ -1419,7 +1421,7 @@ export const parseIngredientReviewPageWithAiAction = withActionLogging(
     const recipeId = toOptionalString(formData.get("recipeId"));
 
     try {
-      const context = await requireHouseholdContext();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess();
       const { db, sqlite } = await openDatabase();
 
       try {
@@ -1494,7 +1496,7 @@ export const parseIngredientReviewPageWithAiAction = withActionLogging(
               eq(householdRecipeIngredients.ingredientId, parsed.ingredientId),
             )).run();
             const sourceIngredient = ingredients.find((ingredient) => ingredient.ingredientId === parsed.ingredientId);
-            if (sourceIngredient) await replaceIngredientMeasurements(db, context.householdId, sourceIngredient.recipeId, parsed.ingredientId, parsed.amountText && parsed.unit ? [{ amountText: parsed.amountText, unit: parsed.unit }] : []);
+            if (sourceIngredient) await replaceIngredientMeasurements(db, context.householdId, sourceIngredient.recipeId, [{ ingredientId: parsed.ingredientId, measurements: parsed.amountText && parsed.unit ? [{ amountText: parsed.amountText, unit: parsed.unit }] : [] }]);
             counts.parsed += 1;
           } else {
             await db.update(householdRecipeIngredients).set(sharedValues).where(and(
@@ -1507,7 +1509,7 @@ export const parseIngredientReviewPageWithAiAction = withActionLogging(
         }
 
         const unchanged = ingredients.length - parses.length;
-        revalidateAll(recipeScopedPaths(undefined, recipeId ?? undefined).concat("/settings/ingredients"));
+        revalidateAll(["/settings/ingredients"]);
         return {
           status: "success",
           message: `AI parsed ${counts.parsed}; flagged ${counts.notIngredient} as not an ingredient; could not fit ${counts.unresolved}; left ${unchanged} unchanged.`,
@@ -1536,36 +1538,63 @@ export const mergeCanonicalIngredientsAction = withActionLogging(
     const targetId = String(formData.get("targetCanonicalIngredientId") ?? "").trim();
     if (!sourceId || !targetId || sourceId === targetId) return { status: "error", message: "Choose two different ingredients to merge." };
     try {
-      const context = await requireHouseholdContext(); const { db, sqlite } = await openDatabase();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess(); const { db, sqlite } = await openDatabase();
       try {
         const rows = await db.query.householdCanonicalIngredients.findMany({ where: (table, { and, eq, inArray }) => and(eq(table.householdId, context.householdId), inArray(table.canonicalIngredientId, [sourceId, targetId])), columns: { canonicalIngredientId: true, parentCanonicalIngredientId: true } });
         if (rows.length !== 2) return { status: "error", message: "One of those ingredients was not found." };
-        const aliases = await db.query.householdIngredientAliases.findMany({ where: (table, { and, eq, inArray }) => and(eq(table.householdId, context.householdId), inArray(table.canonicalIngredientId, [sourceId, targetId])), columns: { aliasId: true, canonicalIngredientId: true, normalizedAlias: true } });
-        const targetAliases = new Set(aliases.filter((alias) => alias.canonicalIngredientId === targetId).map((alias) => alias.normalizedAlias));
-        const duplicateSourceAliasIds = aliases.filter((alias) => alias.canonicalIngredientId === sourceId && targetAliases.has(alias.normalizedAlias)).map((alias) => alias.aliasId);
-        for (const aliasId of duplicateSourceAliasIds) await db.delete(householdIngredientAliases).where(eq(householdIngredientAliases.aliasId, aliasId)).run();
         const source = rows.find((row) => row.canonicalIngredientId === sourceId)!;
-        const target = rows.find((row) => row.canonicalIngredientId === targetId)!;
-        if (target.parentCanonicalIngredientId === sourceId) await db.update(householdCanonicalIngredients).set({ parentCanonicalIngredientId: source.parentCanonicalIngredientId, updatedAt: new Date().toISOString() }).where(eq(householdCanonicalIngredients.canonicalIngredientId, targetId)).run();
-        await db.update(householdRecipeIngredients).set({ canonicalIngredientId: targetId }).where(and(eq(householdRecipeIngredients.householdId, context.householdId), eq(householdRecipeIngredients.canonicalIngredientId, sourceId))).run();
-        await db.update(householdIngredientAliases).set({ canonicalIngredientId: targetId }).where(and(eq(householdIngredientAliases.householdId, context.householdId), eq(householdIngredientAliases.canonicalIngredientId, sourceId))).run();
-        await db.update(householdIngredientPhraseMappings).set({ canonicalIngredientId: targetId }).where(and(eq(householdIngredientPhraseMappings.householdId, context.householdId), eq(householdIngredientPhraseMappings.canonicalIngredientId, sourceId))).run();
-        const targetAlwaysHave = await db.query.householdAlwaysHaveIngredients.findFirst({
-          where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, targetId)),
-          columns: { alwaysHaveIngredientId: true },
+        await sqlite.transaction(async (tx) => {
+          const now = new Date().toISOString();
+          const { householdId } = context;
+          const moved = { canonicalIngredientId: targetId };
+
+          if (await isDescendantIngredient(tx, householdId, targetId, sourceId)) {
+            await tx.update(householdCanonicalIngredients).set({ parentCanonicalIngredientId: source.parentCanonicalIngredientId, updatedAt: now })
+              .where(and(eq(householdCanonicalIngredients.householdId, householdId), eq(householdCanonicalIngredients.canonicalIngredientId, targetId))).run();
+          }
+          await tx.update(householdCanonicalIngredients).set({ parentCanonicalIngredientId: targetId, updatedAt: now })
+            .where(and(eq(householdCanonicalIngredients.householdId, householdId), eq(householdCanonicalIngredients.parentCanonicalIngredientId, sourceId))).run();
+          await tx.update(householdRecipeIngredients).set(moved)
+            .where(and(eq(householdRecipeIngredients.householdId, householdId), eq(householdRecipeIngredients.canonicalIngredientId, sourceId))).run();
+          await tx.update(householdRecipeIngredientAlternatives).set(moved)
+            .where(and(eq(householdRecipeIngredientAlternatives.householdId, householdId), eq(householdRecipeIngredientAlternatives.canonicalIngredientId, sourceId))).run();
+          await tx.update(householdIngredientAliases).set(moved)
+            .where(and(eq(householdIngredientAliases.householdId, householdId), eq(householdIngredientAliases.canonicalIngredientId, sourceId))).run();
+          await tx.update(householdIngredientPhraseMappings).set(moved)
+            .where(and(eq(householdIngredientPhraseMappings.householdId, householdId), eq(householdIngredientPhraseMappings.canonicalIngredientId, sourceId))).run();
+
+          const targetAlwaysHave = await tx.query.householdAlwaysHaveIngredients.findFirst({
+            where: (table, { and, eq }) => and(eq(table.householdId, householdId), eq(table.canonicalIngredientId, targetId)),
+            columns: { alwaysHaveIngredientId: true },
+          });
+          const sourceAlwaysHave = and(eq(householdAlwaysHaveIngredients.householdId, householdId), eq(householdAlwaysHaveIngredients.canonicalIngredientId, sourceId));
+          if (targetAlwaysHave) await tx.delete(householdAlwaysHaveIngredients).where(sourceAlwaysHave).run();
+          else await tx.update(householdAlwaysHaveIngredients).set({ ...moved, updatedAt: now }).where(sourceAlwaysHave).run();
+
+          await tx.delete(householdCanonicalIngredients)
+            .where(and(eq(householdCanonicalIngredients.householdId, householdId), eq(householdCanonicalIngredients.canonicalIngredientId, sourceId))).run();
         });
-        if (targetAlwaysHave) {
-          await db.delete(householdAlwaysHaveIngredients).where(and(eq(householdAlwaysHaveIngredients.householdId, context.householdId), eq(householdAlwaysHaveIngredients.canonicalIngredientId, sourceId))).run();
-        } else {
-          await db.update(householdAlwaysHaveIngredients).set({ canonicalIngredientId: targetId, updatedAt: new Date().toISOString() }).where(and(eq(householdAlwaysHaveIngredients.householdId, context.householdId), eq(householdAlwaysHaveIngredients.canonicalIngredientId, sourceId))).run();
-        }
-        await db.update(householdCanonicalIngredients).set({ parentCanonicalIngredientId: targetId, updatedAt: new Date().toISOString() }).where(and(eq(householdCanonicalIngredients.householdId, context.householdId), eq(householdCanonicalIngredients.parentCanonicalIngredientId, sourceId))).run();
-        await db.delete(householdCanonicalIngredients).where(and(eq(householdCanonicalIngredients.householdId, context.householdId), eq(householdCanonicalIngredients.canonicalIngredientId, sourceId))).run();
       } finally { await sqlite.close(); }
       revalidateAll(["/settings/ingredients", "/shopping-cart"]); return { status: "success", message: "Ingredients merged." };
     } catch (error) { return toErrorState(error, "Unable to merge ingredients."); }
   },
 );
+
+async function isDescendantIngredient(db: DatabaseExecutor, householdId: string, ingredientId: string, ancestorId: string) {
+  const visited = new Set<string>();
+  let currentId: string | null = ingredientId;
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const id: string = currentId;
+    const row: { parentCanonicalIngredientId: string | null } | undefined = await db.query.householdCanonicalIngredients.findFirst({
+      where: (table, { and, eq }) => and(eq(table.householdId, householdId), eq(table.canonicalIngredientId, id)),
+      columns: { parentCanonicalIngredientId: true },
+    });
+    currentId = row?.parentCanonicalIngredientId ?? null;
+    if (currentId === ancestorId) return true;
+  }
+  return false;
+}
 
 export const reparentCanonicalIngredientAction = withActionLogging(
   "action.reparent_canonical_ingredient",
@@ -1574,11 +1603,14 @@ export const reparentCanonicalIngredientAction = withActionLogging(
     const parentId = toOptionalString(formData.get("parentCanonicalIngredientId"));
     if (!ingredientId || ingredientId === parentId) return { status: "error", message: "Choose a valid parent." };
     try {
-      const context = await requireHouseholdContext(); const { db, sqlite } = await openDatabase();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess(); const { db, sqlite } = await openDatabase();
       try {
         const ingredient = await db.query.householdCanonicalIngredients.findFirst({ where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, ingredientId)), columns: { canonicalIngredientId: true } });
         const parent = parentId ? await db.query.householdCanonicalIngredients.findFirst({ where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, parentId)), columns: { canonicalIngredientId: true, ingredientKind: true } }) : null;
         if (!ingredient || (parentId && (!parent || parent.ingredientKind !== "family"))) return { status: "error", message: "Choose an existing family as the parent." };
+        if (parentId && await isDescendantIngredient(db, context.householdId, parentId, ingredientId)) {
+          return { status: "error", message: "An ingredient cannot be moved under one of its own members." };
+        }
         await db.update(householdCanonicalIngredients).set({ parentCanonicalIngredientId: parentId, updatedAt: new Date().toISOString() }).where(and(eq(householdCanonicalIngredients.householdId, context.householdId), eq(householdCanonicalIngredients.canonicalIngredientId, ingredientId))).run();
       } finally { await sqlite.close(); }
       revalidateAll(["/settings/ingredients"]); return { status: "success", message: "Ingredient family updated." };
@@ -1590,46 +1622,38 @@ export const removeUnusedProvisionalIngredientsAction = withActionLogging(
   "action.remove_unused_provisional_ingredients",
   async (): Promise<ActionState> => {
     try {
-      const context = await requireHouseholdContext();
+      const { household: context } = await requireOwnerOrAdminSettingsAccess();
       const { db, sqlite } = await openDatabase();
       let removed = 0;
 
       try {
-        const candidates = await db.query.householdCanonicalIngredients.findMany({
-          where: (table, { and, eq }) => and(
-            eq(table.householdId, context.householdId),
-            eq(table.catalogStatus, "provisional"),
-          ),
+        const { householdId } = context;
+        const unused = await db.query.householdCanonicalIngredients.findMany({
           columns: { canonicalIngredientId: true },
+          where: (table, { and, eq }) => and(
+            eq(table.householdId, householdId),
+            eq(table.catalogStatus, "provisional"),
+            sql`${table.canonicalIngredientId} NOT IN (
+              SELECT canonical_ingredient_id FROM household_recipe_ingredients WHERE household_id = ${householdId} AND canonical_ingredient_id IS NOT NULL
+              UNION SELECT canonical_ingredient_id FROM household_recipe_ingredient_alternatives WHERE household_id = ${householdId} AND canonical_ingredient_id IS NOT NULL
+              UNION SELECT canonical_ingredient_id FROM household_always_have_ingredients WHERE household_id = ${householdId}
+              UNION SELECT parent_canonical_ingredient_id FROM household_canonical_ingredients WHERE household_id = ${householdId} AND parent_canonical_ingredient_id IS NOT NULL
+            )`,
+          ),
         });
+        const ids = unused.map((row) => row.canonicalIngredientId);
 
-        for (const candidate of candidates) {
-          const canonicalIngredientId = candidate.canonicalIngredientId;
-          const [recipeUse, alternativeUse, alwaysHaveUse, child] = await Promise.all([
-            db.query.householdRecipeIngredients.findFirst({
-              where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId)),
-              columns: { ingredientId: true },
-            }),
-            db.query.householdRecipeIngredientAlternatives.findFirst({
-              where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId)),
-              columns: { alternativeId: true },
-            }),
-            db.query.householdAlwaysHaveIngredients.findFirst({
-              where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.canonicalIngredientId, canonicalIngredientId)),
-              columns: { alwaysHaveIngredientId: true },
-            }),
-            db.query.householdCanonicalIngredients.findFirst({
-              where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.parentCanonicalIngredientId, canonicalIngredientId)),
-              columns: { canonicalIngredientId: true },
-            }),
-          ]);
-          if (recipeUse || alternativeUse || alwaysHaveUse || child) continue;
-
-          await db.delete(householdIngredientAliases).where(and(eq(householdIngredientAliases.householdId, context.householdId), eq(householdIngredientAliases.canonicalIngredientId, canonicalIngredientId))).run();
-          await db.delete(householdIngredientPhraseMappings).where(and(eq(householdIngredientPhraseMappings.householdId, context.householdId), eq(householdIngredientPhraseMappings.canonicalIngredientId, canonicalIngredientId))).run();
-          await db.delete(householdCanonicalIngredients).where(and(eq(householdCanonicalIngredients.householdId, context.householdId), eq(householdCanonicalIngredients.canonicalIngredientId, canonicalIngredientId))).run();
-          removed += 1;
+        if (ids.length > 0) {
+          await sqlite.transaction(async (tx) => {
+            for (let start = 0; start < ids.length; start += 500) {
+              const batch = ids.slice(start, start + 500);
+              await tx.delete(householdIngredientAliases).where(and(eq(householdIngredientAliases.householdId, householdId), inArray(householdIngredientAliases.canonicalIngredientId, batch))).run();
+              await tx.delete(householdIngredientPhraseMappings).where(and(eq(householdIngredientPhraseMappings.householdId, householdId), inArray(householdIngredientPhraseMappings.canonicalIngredientId, batch))).run();
+              await tx.delete(householdCanonicalIngredients).where(and(eq(householdCanonicalIngredients.householdId, householdId), inArray(householdCanonicalIngredients.canonicalIngredientId, batch))).run();
+            }
+          });
         }
+        removed = ids.length;
       } finally {
         await sqlite.close();
       }
@@ -1642,226 +1666,165 @@ export const removeUnusedProvisionalIngredientsAction = withActionLogging(
   },
 );
 
-export const createRecipeVersionAction = withActionLogging(
-  "action.create_recipe_version",
+const UNREADABLE_CONTENT_MESSAGE = "Some of your edits could not be read, so nothing was saved. Reload the page and try again.";
+
+function findEditableRecipe(db: DatabaseExecutor, householdId: string, recipeId: string) {
+  return db.query.householdRecipes.findFirst({
+    where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, householdId)),
+    with: {
+      pin: true,
+      recipeInstructions: {
+        with: {
+          ingredients: {
+            orderBy: (table, { asc }) => [asc(table.position)],
+            with: {
+              canonicalIngredient: { columns: { displayName: true } },
+              measurements: { orderBy: (table, { asc }) => [asc(table.position)] },
+            },
+          },
+          steps: { orderBy: (table, { asc }) => [asc(table.position)] },
+        },
+      },
+    },
+  });
+}
+
+type EditableRecipe = NonNullable<Awaited<ReturnType<typeof findEditableRecipe>>>;
+
+/** Writes the recipe as it now stands to the current version, or to a new one, so public pages match. */
+async function saveRecipeVersion(tx: DatabaseExecutor, input: {
+  context: { householdId: string; clerkUserId: string };
+  previous: EditableRecipe;
+  versionMode: "update" | "new";
+  ingredientsEdited: boolean;
+  now: string;
+}) {
+  const { context: { householdId, clerkUserId }, previous, versionMode } = input;
+  const { recipeId } = previous;
+  const updated = await findEditableRecipe(tx, householdId, recipeId);
+  if (!updated) throw new UserFacingError("Recipe was not found.");
+
+  const current = await tx.query.householdRecipeVersions.findFirst({
+    where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, householdId)),
+    orderBy: (table, { desc }) => [desc(table.versionNumber)],
+  });
+  if (!current && versionMode === "update") return;
+
+  const snapshot = buildRecipeVersionSnapshot(updated);
+  if (current && !input.ingredientsEdited) {
+    const savedLines = getSnapshotIngredientLines(current.snapshotJson);
+    snapshot.ingredients = snapshot.ingredients.map((ingredient) => {
+      const line = savedLines.get(ingredient.id);
+      return line ? { ...ingredient, originalText: line, displayText: line } : ingredient;
+    });
+  }
+
+  if (current && versionMode === "update") {
+    await tx.update(householdRecipeVersions)
+      .set(toVersionColumns(snapshot))
+      .where(eq(householdRecipeVersions.recipeVersionId, current.recipeVersionId))
+      .run();
+    return;
+  }
+
+  if (!current) {
+    await tx.insert(householdRecipeVersions).values({
+      ...toVersionColumns(buildRecipeVersionSnapshot(previous)),
+      householdId, recipeId, versionNumber: 1, note: "Original recipe",
+      createdByClerkUserId: clerkUserId, createdAt: previous.createdAt,
+    }).run();
+  }
+  await tx.insert(householdRecipeVersions).values({
+    ...toVersionColumns(snapshot),
+    householdId, recipeId, versionNumber: (current?.versionNumber ?? 1) + 1, note: null,
+    createdByClerkUserId: clerkUserId, createdAt: input.now,
+  }).run();
+}
+
+function toVersionColumns(snapshot: ReturnType<typeof buildRecipeVersionSnapshot>) {
+  return {
+    ingredientsJson: JSON.stringify(snapshot.ingredients.map((item) => item.originalText)),
+    stepsJson: JSON.stringify(snapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
+    snapshotJson: JSON.stringify(snapshot),
+  };
+}
+
+function getSnapshotIngredientLines(snapshotJson: string) {
+  try {
+    const ingredients = (JSON.parse(snapshotJson) as { ingredients?: Array<{ id?: unknown; originalText?: unknown }> }).ingredients ?? [];
+    return new Map(ingredients.flatMap((item) => typeof item.id === "string" && typeof item.originalText === "string" ? [[item.id, item.originalText] as const] : []));
+  } catch {
+    return new Map<string, string>();
+  }
+}
+
+export const saveRecipeContentAction = withActionLogging(
+  "action.save_recipe_content",
   async (_: ActionState, formData: FormData): Promise<ActionState> => {
     const recipeId = String(formData.get("recipeId") ?? "").trim();
-    const ingredientLines = String(formData.get("ingredientLines") ?? "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const note = toOptionalString(formData.get("note"));
+    const versionMode = String(formData.get("versionMode") ?? "").trim();
+    const steps = parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput);
 
-    if (!recipeId || ingredientLines.length === 0) {
-      return { status: "error", message: "Add at least one ingredient to create a version." };
+    if (!recipeId) {
+      return { status: "error", message: "Recipe ID is required." };
+    }
+    if (versionMode !== "update" && versionMode !== "new") {
+      return { status: "error", message: "Choose whether to update this version or create a new one." };
+    }
+    if (!steps) {
+      return { status: "error", message: UNREADABLE_CONTENT_MESSAGE };
     }
 
     try {
       const context = await requireHouseholdContext();
       const { db, sqlite } = await openDatabase();
       const now = new Date().toISOString();
+
       try {
-        const recipe = await db.query.householdRecipes.findFirst({
-          where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-          with: {
-            pin: true,
-            recipeInstructions: { with: { ingredients: { orderBy: (table, { asc }) => [asc(table.position)], with: { measurements: { orderBy: (table, { asc }) => [asc(table.position)] } } }, steps: { orderBy: (table, { asc }) => [asc(table.position)] } } },
-          },
-        });
+        const recipe = await findEditableRecipe(db, context.householdId, recipeId);
         if (!recipe?.recipeInstructions) {
-          return { status: "error", message: "This recipe needs structured content before it can be versioned." };
+          return { status: "error", message: "This recipe does not have editable structured content yet." };
         }
 
-        const versions = await db.query.householdRecipeVersions.findMany({
-          where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-          orderBy: (table, { asc }) => [asc(table.versionNumber)],
+        const storedSteps = new Map(recipe.recipeInstructions.steps.map((step) => [step.stepId, step]));
+        if (steps.some((step) => !storedSteps.has(step.id) || !step.text.trim())) {
+          return { status: "error", message: "One or more instruction edits are invalid." };
+        }
+
+        await sqlite.transaction(async (tx) => {
+          for (const step of steps) {
+            const stored = storedSteps.get(step.id)!;
+            const section = step.section?.trim() || null;
+            const text = step.text.trim();
+            if (stored.section === section && stored.text === text) continue;
+            await tx.update(householdRecipeSteps)
+              .set({ section, text })
+              .where(and(eq(householdRecipeSteps.householdId, context.householdId), eq(householdRecipeSteps.stepId, step.id)))
+              .run();
+          }
+          await tx.update(householdRecipes)
+            .set({ updatedAt: now })
+            .where(and(eq(householdRecipes.recipeId, recipeId), eq(householdRecipes.householdId, context.householdId)))
+            .run();
+          await saveRecipeVersion(tx, { context, previous: recipe, versionMode, ingredientsEdited: false, now });
         });
-        const steps = recipe.recipeInstructions.steps.map((step) => ({ section: step.section, text: step.text }));
-        const snapshot = buildRecipeVersionSnapshot(recipe);
-
-        // Existing recipes are implicitly v1. Persist that snapshot before adding v2.
-        if (versions.length === 0) {
-          await db.insert(householdRecipeVersions).values({
-            householdId: context.householdId,
-            recipeId,
-            versionNumber: 1,
-            ingredientsJson: JSON.stringify(recipe.recipeInstructions.ingredients.map((item) => item.originalText)),
-            stepsJson: JSON.stringify(steps),
-            snapshotJson: JSON.stringify(snapshot),
-            note: "Original recipe",
-            createdByClerkUserId: context.clerkUserId,
-            createdAt: recipe.createdAt,
-          }).run();
-        }
-        const nextNumber = (versions.at(-1)?.versionNumber ?? 1) + 1;
-        await db.insert(householdRecipeVersions).values({
-          householdId: context.householdId,
-          recipeId,
-          versionNumber: nextNumber,
-          ingredientsJson: JSON.stringify(ingredientLines),
-          stepsJson: JSON.stringify(steps),
-          snapshotJson: JSON.stringify({ ...snapshot, ingredients: ingredientLines.map((originalText, index) => ({ ...snapshot.ingredients[index], id: snapshot.ingredients[index]?.id ?? `version-ingredient-${index}`, originalText, displayText: originalText })) }),
-          note,
-          createdByClerkUserId: context.clerkUserId,
-          createdAt: now,
-        }).run();
       } finally {
         await sqlite.close();
       }
-      revalidateAll(recipeScopedPaths(undefined, recipeId));
-      return { status: "success", message: "New recipe version created. It is now the primary version." };
+
+      revalidateAll(recipePaths(recipeId));
+      return {
+        status: "success",
+        message: versionMode === "new" ? "New recipe version created." : "Updated the current recipe version.",
+      };
     } catch (error) {
-      return toErrorState(error, "Unable to create the recipe version.");
+      return toErrorState(error, "Unable to save the recipe content.");
     }
   },
-);
-
-export const saveRecipeContentAction = withActionLogging(
-  "action.save_recipe_content",
-  async (_: ActionState, formData: FormData): Promise<ActionState> => {
-  const recipeId = String(formData.get("recipeId") ?? "").trim();
-  const versionMode = String(formData.get("versionMode") ?? "").trim();
-  const ingredients = parseRecipeContentItems(formData.get("ingredientsJson"), isRecipeIngredientInput);
-  const steps = parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput);
-
-  if (!recipeId) {
-    return { status: "error", message: "Recipe ID is required." };
-  }
-  if (versionMode !== "update" && versionMode !== "new") {
-    return { status: "error", message: "Choose whether to update this version or create a new one." };
-  }
-
-  try {
-    const context = await requireHouseholdContext();
-    const { db, sqlite } = await openDatabase();
-    const now = new Date().toISOString();
-
-    try {
-      const recipe = await db.query.householdRecipes.findFirst({
-          where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-          with: {
-            pin: true,
-            recipeInstructions: {
-            with: {
-              ingredients: { with: { measurements: { orderBy: (table, { asc }) => [asc(table.position)] } } },
-              steps: true,
-            },
-          },
-        },
-      });
-
-      if (!recipe?.recipeInstructions) {
-        return { status: "error", message: "This recipe does not have editable structured content yet." };
-      }
-
-      const knownIngredientIds = new Set(recipe.recipeInstructions.ingredients.map((ingredient) => ingredient.ingredientId));
-      const knownStepIds = new Set(recipe.recipeInstructions.steps.map((step) => step.stepId));
-      const priorSnapshot = buildRecipeVersionSnapshot(recipe);
-
-      for (const ingredient of ingredients) {
-        if (!knownIngredientIds.has(ingredient.id) || !ingredient.originalText.trim()) {
-          return { status: "error", message: "One or more ingredient edits are invalid." };
-        }
-      }
-
-      for (const step of steps) {
-        if (!knownStepIds.has(step.id) || !step.text.trim()) {
-          return { status: "error", message: "One or more instruction edits are invalid." };
-        }
-      }
-
-      for (const ingredient of ingredients) {
-        await db.update(householdRecipeIngredients)
-          .set({
-            originalText: ingredient.originalText.trim(),
-            notes: ingredient.notes?.trim() || null,
-          })
-          .where(and(eq(householdRecipeIngredients.recipeId, recipeId), eq(householdRecipeIngredients.ingredientId, ingredient.id)))
-          .run();
-      }
-
-      for (const step of steps) {
-        await db.update(householdRecipeSteps)
-          .set({
-            section: step.section?.trim() || null,
-            text: step.text.trim(),
-          })
-          .where(and(eq(householdRecipeSteps.recipeId, recipeId), eq(householdRecipeSteps.stepId, step.id)))
-          .run();
-      }
-
-      await db.update(householdRecipes)
-        .set({
-          updatedAt: now,
-        })
-        .where(and(eq(householdRecipes.recipeId, recipeId), eq(householdRecipes.householdId, context.householdId)))
-        .run();
-
-      // Editing is intentionally allowed without creating a revision. If this
-      // recipe already has versions, keep the primary snapshot in sync so the
-      // edit belongs to that version rather than silently creating history.
-      const primaryVersion = await db.query.householdRecipeVersions.findFirst({
-        where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-        orderBy: (table, { desc }) => [desc(table.versionNumber)],
-      });
-      const updatedSnapshot = {
-        ...priorSnapshot,
-        ingredients: ingredients.length > 0
-          ? priorSnapshot.ingredients.map((ingredient) => ({ ...ingredient, originalText: ingredients.find((item) => item.id === ingredient.id)?.originalText.trim() ?? ingredient.originalText, displayText: ingredients.find((item) => item.id === ingredient.id)?.originalText.trim() ?? ingredient.displayText }))
-          : priorSnapshot.ingredients,
-        steps: steps.length > 0
-          ? priorSnapshot.steps.map((step) => ({ ...step, section: steps.find((item) => item.id === step.id)?.section?.trim() || null, text: steps.find((item) => item.id === step.id)?.text.trim() ?? step.text }))
-          : priorSnapshot.steps,
-      };
-      if (primaryVersion && versionMode === "update") {
-        await db.update(householdRecipeVersions)
-          .set({
-            ingredientsJson: ingredients.length > 0 ? JSON.stringify(ingredients.map((item) => item.originalText.trim())) : primaryVersion.ingredientsJson,
-            stepsJson: steps.length > 0 ? JSON.stringify(steps.map((item) => ({ section: item.section?.trim() || null, text: item.text.trim() }))) : primaryVersion.stepsJson,
-            snapshotJson: JSON.stringify(updatedSnapshot),
-          })
-          .where(eq(householdRecipeVersions.recipeVersionId, primaryVersion.recipeVersionId))
-          .run();
-      } else if (versionMode === "new") {
-        if (!primaryVersion) {
-          await db.insert(householdRecipeVersions).values({
-            householdId: context.householdId, recipeId, versionNumber: 1,
-            ingredientsJson: JSON.stringify(priorSnapshot.ingredients.map((item) => item.originalText)),
-            stepsJson: JSON.stringify(priorSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-            snapshotJson: JSON.stringify(priorSnapshot), note: "Original recipe",
-            createdByClerkUserId: context.clerkUserId, createdAt: recipe.createdAt,
-          }).run();
-        }
-        await db.insert(householdRecipeVersions).values({
-          householdId: context.householdId, recipeId, versionNumber: (primaryVersion?.versionNumber ?? 1) + 1,
-          ingredientsJson: JSON.stringify(updatedSnapshot.ingredients.map((item) => item.originalText)),
-          stepsJson: JSON.stringify(updatedSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-          snapshotJson: JSON.stringify(updatedSnapshot), note: null,
-          createdByClerkUserId: context.clerkUserId, createdAt: now,
-        }).run();
-      }
-    } finally {
-      await sqlite.close();
-    }
-
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
-    return {
-      status: "success",
-      message: versionMode === "new" ? "New recipe version created." : "Updated the current recipe version.",
-    };
-  } catch (error) {
-    return toErrorState(error, "Unable to save the recipe content.");
-  }
-},
   {
     getStartData: (_state, formData) => ({
-      target: {
-        recipeId: String(formData.get("recipeId") ?? "").trim() || null,
-      },
-      result: {
-        ingredientCount: parseRecipeContentItems(formData.get("ingredientsJson"), isRecipeIngredientInput).length,
-        stepCount: parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput).length,
-      },
+      target: { recipeId: String(formData.get("recipeId") ?? "").trim() || null },
+      result: { stepCount: parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput)?.length ?? null },
     }),
   },
 );
@@ -1869,223 +1832,83 @@ export const saveRecipeContentAction = withActionLogging(
 export const saveRecipeMetadataAction = withActionLogging(
   "action.save_recipe_metadata",
   async (_: ActionState, formData: FormData): Promise<ActionState> => {
-  const recipeId = String(formData.get("recipeId") ?? "").trim();
-  const title = String(formData.get("title") ?? "").trim();
-  const description = String(formData.get("description") ?? "").trim();
-  const versionMode = String(formData.get("versionMode") ?? "").trim();
-  const hasContentEdits = formData.has("ingredientsJson") || formData.has("stepsJson");
-  const ingredients = parseRecipeContentItems(formData.get("ingredientsJson"), isRecipeIngredientInput);
-  const steps = parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput);
+    const recipeId = String(formData.get("recipeId") ?? "").trim();
+    const title = String(formData.get("title") ?? "").trim();
+    const description = String(formData.get("description") ?? "").trim();
+    const versionMode = String(formData.get("versionMode") ?? "").trim();
+    const hasContent = formData.has("ingredientsJson") || formData.has("stepsJson");
+    const ingredients = hasContent ? parseRecipeContentItems(formData.get("ingredientsJson"), isRecipeIngredientInput) : [];
+    const steps = hasContent ? parseRecipeContentItems(formData.get("stepsJson"), isRecipeStepInput) : [];
 
-  if (!recipeId) {
-    return { status: "error", message: "Recipe ID is required." };
-  }
-
-  if (!title) {
-    return { status: "error", message: "Title cannot be empty." };
-  }
-
-  if (versionMode !== "update" && versionMode !== "new") {
-    return { status: "error", message: "Choose whether to save the current version or create a new one." };
-  }
-
-  try {
-    const context = await requireHouseholdContext();
-    const { db, sqlite } = await openDatabase();
-    const now = new Date().toISOString();
+    if (!recipeId) {
+      return { status: "error", message: "Recipe ID is required." };
+    }
+    if (!title) {
+      return { status: "error", message: "Title cannot be empty." };
+    }
+    if (versionMode !== "update" && versionMode !== "new") {
+      return { status: "error", message: "Choose whether to save the current version or create a new one." };
+    }
+    if (!ingredients || !steps) {
+      return { status: "error", message: UNREADABLE_CONTENT_MESSAGE };
+    }
 
     try {
-      const recipe = await db.query.householdRecipes.findFirst({
-        where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-        with: {
-          pin: true,
-          recipeInstructions: {
-            with: {
-              ingredients: { with: { measurements: { orderBy: (table, { asc }) => [asc(table.position)] } } },
-              steps: true,
-            },
-          },
-        },
-      });
+      const context = await requireHouseholdContext();
+      const { db, sqlite } = await openDatabase();
+      const now = new Date().toISOString();
 
-      if (!recipe) {
-        return { status: "error", message: "Recipe was not found." };
-      }
+      try {
+        const recipe = await findEditableRecipe(db, context.householdId, recipeId);
+        if (!recipe) {
+          return { status: "error", message: "Recipe was not found." };
+        }
 
-      if (hasContentEdits) {
-        if (!recipe.recipeInstructions) {
+        const instructions = recipe.recipeInstructions;
+        if (!instructions && ingredients.length + steps.length > 0) {
           return { status: "error", message: "This recipe does not have editable structured content yet." };
         }
+        const editsContent = hasContent && Boolean(instructions);
+        const storedIngredients = new Map((instructions?.ingredients ?? []).map((ingredient) => [ingredient.ingredientId, ingredient]));
+        const storedSteps = new Map((instructions?.steps ?? []).map((step) => [step.stepId, step]));
+        const ingredientIds = new Set(ingredients.map((ingredient) => ingredient.id));
+        const stepIds = new Set(steps.map((step) => step.id));
 
-        const knownIngredientIds = new Set(recipe.recipeInstructions.ingredients.map((ingredient) => ingredient.ingredientId));
-        const knownStepIds = new Set(recipe.recipeInstructions.steps.map((step) => step.stepId));
-        const submittedIngredientIds = new Set<string>();
-        const submittedStepIds = new Set<string>();
-        if (ingredients.some((ingredient) => (!knownIngredientIds.has(ingredient.id) && !isNewRecipeContentItem(ingredient.id)) || !ingredient.ingredientText?.trim() || submittedIngredientIds.has(ingredient.id) || !submittedIngredientIds.add(ingredient.id))) {
+        if (ingredientIds.size !== ingredients.length || ingredients.some((ingredient) => (!storedIngredients.has(ingredient.id) && !isNewRecipeContentItem(ingredient.id)) || !ingredient.ingredientText?.trim())) {
           return { status: "error", message: "One or more ingredient edits are invalid." };
         }
-        if (steps.some((step) => (!knownStepIds.has(step.id) && !isNewRecipeContentItem(step.id)) || !step.text.trim() || submittedStepIds.has(step.id) || !submittedStepIds.add(step.id))) {
+        if (stepIds.size !== steps.length || steps.some((step) => (!storedSteps.has(step.id) && !isNewRecipeContentItem(step.id)) || !step.text.trim())) {
           return { status: "error", message: "One or more instruction edits are invalid." };
         }
 
-        const deletedIngredientIds = [...knownIngredientIds].filter((id) => !submittedIngredientIds.has(id));
-        const deletedStepIds = [...knownStepIds].filter((id) => !submittedStepIds.has(id));
-        if (deletedIngredientIds.length > 0) {
-          await db.delete(householdRecipeIngredientAlternatives)
-            .where(and(eq(householdRecipeIngredientAlternatives.recipeId, recipeId), inArray(householdRecipeIngredientAlternatives.ingredientId, deletedIngredientIds)))
-            .run();
-          await db.delete(householdRecipeIngredientMeasurements)
-            .where(and(eq(householdRecipeIngredientMeasurements.recipeId, recipeId), inArray(householdRecipeIngredientMeasurements.ingredientId, deletedIngredientIds)))
-            .run();
-          await db.delete(householdRecipeIngredients)
-            .where(and(eq(householdRecipeIngredients.recipeId, recipeId), eq(householdRecipeIngredients.householdId, context.householdId), inArray(householdRecipeIngredients.ingredientId, deletedIngredientIds)))
-            .run();
-        }
-        if (deletedStepIds.length > 0) {
-          await db.delete(householdRecipeSteps)
-            .where(and(eq(householdRecipeSteps.recipeId, recipeId), eq(householdRecipeSteps.householdId, context.householdId), inArray(householdRecipeSteps.stepId, deletedStepIds)))
-            .run();
-        }
-
-        for (const [position, ingredient] of ingredients.entries()) {
-          const structured = toStructuredIngredientValues(ingredient);
-          if (isNewRecipeContentItem(ingredient.id)) {
-            const ingredientId = crypto.randomUUID();
-            await db.insert(householdRecipeIngredients).values({
-              ingredientId, householdId: context.householdId, recipeId, position,
-              ...structured,
-              normalizedIngredientPhrase: null, canonicalIngredientId: null, attributesJson: "[]",
-              matchConfidence: null, matchedBy: "manual_entry", aiSuggestionsJson: null,
-              normalizationStatus: "needs_review",
-            }).run();
-            await replaceIngredientMeasurements(db, context.householdId, recipeId, ingredientId, structured.measurements);
-            continue;
+        await sqlite.transaction(async (tx) => {
+          let ingredientsEdited = false;
+          if (editsContent) {
+            ingredientsEdited = await saveIngredientEdits(tx, { householdId: context.householdId, recipeId, ingredients, stored: storedIngredients });
+            await saveStepEdits(tx, { householdId: context.householdId, recipeId, steps, stored: storedSteps });
           }
-          await db.update(householdRecipeIngredients)
-            .set({ ...structured, position })
-            .where(and(eq(householdRecipeIngredients.recipeId, recipeId), eq(householdRecipeIngredients.householdId, context.householdId), eq(householdRecipeIngredients.ingredientId, ingredient.id)))
+          await tx.update(householdRecipes)
+            .set({ title, description: description || null, titleOverridden: true, descriptionOverridden: true, updatedAt: now })
+            .where(and(eq(householdRecipes.recipeId, recipeId), eq(householdRecipes.householdId, context.householdId)))
             .run();
-          await replaceIngredientMeasurements(db, context.householdId, recipeId, ingredient.id, structured.measurements);
-        }
-        for (const [position, step] of steps.entries()) {
-          if (isNewRecipeContentItem(step.id)) {
-            await db.insert(householdRecipeSteps).values({
-              stepId: crypto.randomUUID(), householdId: context.householdId, recipeId, position,
-              section: step.section?.trim() || null, rawText: step.text.trim(), text: step.text.trim(),
-            }).run();
-            continue;
-          }
-          await db.update(householdRecipeSteps)
-            .set({ section: step.section?.trim() || null, rawText: step.text.trim(), text: step.text.trim(), position })
-            .where(and(eq(householdRecipeSteps.recipeId, recipeId), eq(householdRecipeSteps.householdId, context.householdId), eq(householdRecipeSteps.stepId, step.id)))
-            .run();
-        }
-
-        const primaryVersion = await db.query.householdRecipeVersions.findFirst({
-          where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-          orderBy: (table, { desc }) => [desc(table.versionNumber)],
+          await saveRecipeVersion(tx, { context, previous: recipe, versionMode, ingredientsEdited, now });
         });
-        const [savedIngredients, savedSteps] = await Promise.all([
-          db.query.householdRecipeIngredients.findMany({
-            where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-            orderBy: (table, { asc }) => [asc(table.position)],
-            with: { measurements: { orderBy: (table, { asc }) => [asc(table.position)] } },
-          }),
-          db.query.householdRecipeSteps.findMany({
-            where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-            orderBy: (table, { asc }) => [asc(table.position)],
-          }),
-        ]);
-        const updatedSnapshot = buildRecipeVersionSnapshot({
-          ...recipe,
-          title,
-          description: description || null,
-          recipeInstructions: { ...recipe.recipeInstructions, ingredients: savedIngredients, steps: savedSteps },
-        });
-        if (primaryVersion && versionMode === "update") {
-          await db.update(householdRecipeVersions)
-            .set({
-              ingredientsJson: JSON.stringify(updatedSnapshot.ingredients.map((item) => item.originalText)),
-              stepsJson: JSON.stringify(updatedSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-              snapshotJson: JSON.stringify(updatedSnapshot),
-            })
-            .where(eq(householdRecipeVersions.recipeVersionId, primaryVersion.recipeVersionId))
-            .run();
-        } else if (versionMode === "new") {
-          const priorSnapshot = buildRecipeVersionSnapshot(recipe);
-          if (!primaryVersion) {
-            await db.insert(householdRecipeVersions).values({
-              householdId: context.householdId, recipeId, versionNumber: 1,
-              ingredientsJson: JSON.stringify(priorSnapshot.ingredients.map((item) => item.originalText)),
-              stepsJson: JSON.stringify(priorSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-              snapshotJson: JSON.stringify(priorSnapshot), note: "Original recipe",
-              createdByClerkUserId: context.clerkUserId, createdAt: recipe.createdAt,
-            }).run();
-          }
-          await db.insert(householdRecipeVersions).values({
-            householdId: context.householdId, recipeId, versionNumber: (primaryVersion?.versionNumber ?? 1) + 1,
-            ingredientsJson: JSON.stringify(updatedSnapshot.ingredients.map((item) => item.originalText)),
-            stepsJson: JSON.stringify(updatedSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-            snapshotJson: JSON.stringify(updatedSnapshot), note: null,
-            createdByClerkUserId: context.clerkUserId, createdAt: now,
-          }).run();
-        }
+      } finally {
+        await sqlite.close();
       }
 
-      if (!hasContentEdits && versionMode === "new") {
-        const primaryVersion = await db.query.householdRecipeVersions.findFirst({
-          where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-          orderBy: (table, { desc }) => [desc(table.versionNumber)],
-        });
-        const priorSnapshot = buildRecipeVersionSnapshot(recipe);
-        const updatedSnapshot = buildRecipeVersionSnapshot({ ...recipe, title, description: description || null });
-        if (!primaryVersion) {
-          await db.insert(householdRecipeVersions).values({
-            householdId: context.householdId, recipeId, versionNumber: 1,
-            ingredientsJson: JSON.stringify(priorSnapshot.ingredients.map((item) => item.originalText)),
-            stepsJson: JSON.stringify(priorSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-            snapshotJson: JSON.stringify(priorSnapshot), note: "Original recipe",
-            createdByClerkUserId: context.clerkUserId, createdAt: recipe.createdAt,
-          }).run();
-        }
-        await db.insert(householdRecipeVersions).values({
-          householdId: context.householdId, recipeId, versionNumber: (primaryVersion?.versionNumber ?? 1) + 1,
-          ingredientsJson: JSON.stringify(updatedSnapshot.ingredients.map((item) => item.originalText)),
-          stepsJson: JSON.stringify(updatedSnapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
-          snapshotJson: JSON.stringify(updatedSnapshot), note: null,
-          createdByClerkUserId: context.clerkUserId, createdAt: now,
-        }).run();
-      }
-
-      await db.update(householdRecipes)
-        .set({
-          title,
-          description: description || null,
-          titleOverridden: true,
-          descriptionOverridden: true,
-          updatedAt: now,
-        })
-        .where(and(eq(householdRecipes.recipeId, recipeId), eq(householdRecipes.householdId, context.householdId)))
-        .run();
-
-    } finally {
-      await sqlite.close();
+      revalidateAll(recipePaths(recipeId));
+      return {
+        status: "success",
+        message: versionMode === "new" ? "New recipe version created." : "Saved the recipe details.",
+      };
+    } catch (error) {
+      return toErrorState(error, "Unable to save the recipe details.");
     }
-
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
-    return {
-      status: "success",
-      message: versionMode === "new" ? "New recipe version created." : "Saved the recipe details.",
-    };
-  } catch (error) {
-    return toErrorState(error, "Unable to save the recipe details.");
-  }
-},
+  },
   {
     getStartData: (_state, formData) => ({
-      target: {
-        recipeId: String(formData.get("recipeId") ?? "").trim() || null,
-      },
+      target: { recipeId: String(formData.get("recipeId") ?? "").trim() || null },
       result: {
         hasTitle: String(formData.get("title") ?? "").trim().length > 0,
         hasDescription: String(formData.get("description") ?? "").trim().length > 0,
@@ -2093,6 +1916,87 @@ export const saveRecipeMetadataAction = withActionLogging(
     }),
   },
 );
+
+type StoredIngredient = NonNullable<EditableRecipe["recipeInstructions"]>["ingredients"][number];
+type StoredStep = NonNullable<EditableRecipe["recipeInstructions"]>["steps"][number];
+
+async function saveIngredientEdits(tx: DatabaseExecutor, input: {
+  householdId: string;
+  recipeId: string;
+  ingredients: RecipeIngredientInput[];
+  stored: Map<string, StoredIngredient>;
+}) {
+  const { householdId, recipeId, ingredients, stored } = input;
+  const submittedIds = new Set(ingredients.map((ingredient) => ingredient.id));
+  const deletedIds = [...stored.keys()].filter((id) => !submittedIds.has(id));
+  const newRows: Array<typeof householdRecipeIngredients.$inferInsert> = [];
+  const measurementChanges: Array<{ ingredientId: string; measurements: RecipeMeasurementInput[] }> = [];
+  let edited = deletedIds.length > 0;
+
+  if (deletedIds.length > 0) {
+    await tx.delete(householdRecipeIngredientAlternatives).where(inArray(householdRecipeIngredientAlternatives.ingredientId, deletedIds)).run();
+    await tx.delete(householdRecipeIngredientMeasurements).where(inArray(householdRecipeIngredientMeasurements.ingredientId, deletedIds)).run();
+    await tx.delete(householdRecipeIngredients)
+      .where(and(eq(householdRecipeIngredients.householdId, householdId), inArray(householdRecipeIngredients.ingredientId, deletedIds)))
+      .run();
+  }
+
+  for (const [position, ingredient] of ingredients.entries()) {
+    const existing = stored.get(ingredient.id);
+    if (existing && isIngredientUnchanged(ingredient, existing)) {
+      if (existing.position !== position) {
+        await tx.update(householdRecipeIngredients).set({ position }).where(eq(householdRecipeIngredients.ingredientId, existing.ingredientId)).run();
+      }
+      continue;
+    }
+
+    edited = true;
+    const { measurements, values } = toStructuredIngredientValues(ingredient, existing);
+    if (existing) {
+      await tx.update(householdRecipeIngredients).set({ ...values, position }).where(eq(householdRecipeIngredients.ingredientId, existing.ingredientId)).run();
+      measurementChanges.push({ ingredientId: existing.ingredientId, measurements });
+      continue;
+    }
+    const ingredientId = crypto.randomUUID();
+    newRows.push({ ...values, ingredientId, householdId, recipeId, position, attributesJson: "[]", matchedBy: "manual_entry", normalizationStatus: "needs_review" });
+    measurementChanges.push({ ingredientId, measurements });
+  }
+
+  if (newRows.length > 0) await tx.insert(householdRecipeIngredients).values(newRows).run();
+  await replaceIngredientMeasurements(tx, householdId, recipeId, measurementChanges);
+  return edited;
+}
+
+async function saveStepEdits(tx: DatabaseExecutor, input: {
+  householdId: string;
+  recipeId: string;
+  steps: RecipeStepInput[];
+  stored: Map<string, StoredStep>;
+}) {
+  const { householdId, recipeId, steps, stored } = input;
+  const submittedIds = new Set(steps.map((step) => step.id));
+  const deletedIds = [...stored.keys()].filter((id) => !submittedIds.has(id));
+  const newRows: Array<typeof householdRecipeSteps.$inferInsert> = [];
+
+  if (deletedIds.length > 0) {
+    await tx.delete(householdRecipeSteps)
+      .where(and(eq(householdRecipeSteps.householdId, householdId), inArray(householdRecipeSteps.stepId, deletedIds)))
+      .run();
+  }
+  for (const [position, step] of steps.entries()) {
+    const existing = stored.get(step.id);
+    const section = step.section?.trim() || null;
+    const text = step.text.trim();
+    if (!existing) {
+      newRows.push({ stepId: crypto.randomUUID(), householdId, recipeId, position, section, rawText: text, text });
+    } else if (existing.section !== section || existing.text !== text) {
+      await tx.update(householdRecipeSteps).set({ section, rawText: text, text, position }).where(eq(householdRecipeSteps.stepId, existing.stepId)).run();
+    } else if (existing.position !== position) {
+      await tx.update(householdRecipeSteps).set({ position }).where(eq(householdRecipeSteps.stepId, existing.stepId)).run();
+    }
+  }
+  if (newRows.length > 0) await tx.insert(householdRecipeSteps).values(newRows).run();
+}
 
 export const saveRecipeFeedbackAction = withActionLogging(
   "action.save_recipe_feedback",
@@ -2157,7 +2061,7 @@ export const saveRecipeFeedbackAction = withActionLogging(
       await sqlite.close();
     }
 
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
+    revalidateAll(recipePaths(recipeId));
     return {
       status: "success",
       message: "Saved reusable recipe guidance.",
@@ -2246,7 +2150,7 @@ export const saveExtractionFeedbackAction = withActionLogging(
       await sqlite.close();
     }
 
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
+    revalidateAll(recipePaths(recipeId));
     return {
       status: "success",
       message: "Saved run feedback for future parsing reviews.",
@@ -2263,93 +2167,6 @@ export const saveExtractionFeedbackAction = withActionLogging(
       },
       result: {
         category: String(formData.get("category") ?? "").trim() || null,
-      },
-    }),
-  },
-);
-
-export const createRecipeEventAction = withActionLogging(
-  "action.create_recipe_event",
-  async (_: ActionState, formData: FormData): Promise<ActionState> => {
-  const recipeId = String(formData.get("recipeId") ?? "").trim();
-  const date = String(formData.get("date") ?? "").trim();
-
-  if (!recipeId) {
-    return { status: "error", message: "Recipe ID is required." };
-  }
-
-  if (!isValidDayString(date)) {
-    return { status: "error", message: "Choose a valid date for this meal." };
-  }
-
-  try {
-    const context = await requireHouseholdContext();
-    const { db, sqlite } = await openDatabase();
-    const now = new Date().toISOString();
-    let eventId: string | null = null;
-
-    try {
-      const recipe = await db.query.householdRecipes.findFirst({
-        where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
-        columns: {
-          recipeId: true,
-          pinId: true,
-        },
-      });
-
-      if (!recipe) {
-        return { status: "error", message: "Recipe was not found." };
-      }
-
-      const existingEvent = await db.query.householdRecipeEvents.findFirst({
-        where: (table, { and, eq }) =>
-          and(
-            eq(table.householdId, context.householdId),
-            eq(table.recipeId, recipe.recipeId),
-            eq(table.date, date),
-          ),
-        columns: {
-          eventId: true,
-        },
-      });
-
-      if (existingEvent) {
-        return {
-          status: "error",
-          message: "This recipe is already on that day.",
-        };
-      }
-
-      eventId = await insertRecipeEvent(db, {
-        householdId: context.householdId,
-        recipeId: recipe.recipeId,
-        date,
-        clerkUserId: context.clerkUserId,
-        now,
-      });
-    } finally {
-      await sqlite.close();
-    }
-
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
-    return {
-      status: "success",
-      message: date > getTodayDayString() ? "Planned recipe added to the calendar." : "Meal added to history.",
-      data: {
-        eventId,
-      },
-    };
-  } catch (error) {
-    return toErrorState(error, "Unable to save this recipe event.");
-  }
-},
-  {
-    getStartData: (_state, formData) => ({
-      target: {
-        recipeId: String(formData.get("recipeId") ?? "").trim() || null,
-      },
-      result: {
-        date: String(formData.get("date") ?? "").trim() || null,
       },
     }),
   },
@@ -2436,31 +2253,30 @@ export const createRecipeEventsAction = withActionLogging(
           };
         }
 
-        for (const date of datesToCreate) {
-          const eventId = await insertRecipeEvent(db, {
+        const today = getTodayDayString(new Date(), context.householdTimeZone);
+        const createdEvents = await db.insert(householdRecipeEvents)
+          .values(datesToCreate.map((date) => ({
             householdId: context.householdId,
             recipeId: recipe.recipeId,
             date,
-            clerkUserId: context.clerkUserId,
-            now,
-          });
-
-          if (!firstReviewEventId && date <= getTodayDayString()) {
-            firstReviewEventId = eventId;
-            firstReviewDate = date;
-          }
-        }
+            createdByClerkUserId: context.clerkUserId,
+            createdAt: now,
+            updatedAt: now,
+          })))
+          .returning();
+        firstReviewDate = datesToCreate.find((date) => date <= today) ?? null;
+        firstReviewEventId = createdEvents.find((event) => event.date === firstReviewDate)?.eventId ?? null;
       } finally {
         await sqlite.close();
       }
 
-      revalidateAll(recipeScopedPaths(undefined, recipeId));
+      revalidateAll([...recipePaths(recipeId), "/history"]);
 
       return {
         status: "success",
         message:
           datesToCreate.length === 1
-            ? datesToCreate[0]! > getTodayDayString()
+            ? datesToCreate[0]! > getTodayDayString(new Date(), context.householdTimeZone)
               ? "Planned recipe added to the calendar."
               : "Meal added to history."
             : `Recipe added to ${datesToCreate.length} days.`,
@@ -2509,10 +2325,11 @@ export const createRecipeReviewAction = withActionLogging(
     return { status: "error", message: "Choose the date you ate this meal." };
   }
 
-  if (image && (!REVIEW_IMAGE_TYPES.has(image.type) || image.size > MAX_REVIEW_IMAGE_BYTES)) {
-    return { status: "error", message: "Use a JPG, PNG, or WebP photo no larger than 10 MB." };
+  if (image && !isAcceptedImage(image)) {
+    return { status: "error", message: `Use a JPG, PNG, or WebP photo no larger than ${MAX_UPLOAD_LABEL}.` };
   }
 
+  let unusedImageUrl: string | null = null;
   try {
     const context = await requireHouseholdContext();
     const { db, sqlite } = await openDatabase();
@@ -2566,52 +2383,47 @@ export const createRecipeReviewAction = withActionLogging(
 
       const eventDate = linkedEvent?.date ?? eatenOn;
 
-      if (eventDate && eventDate > getTodayDayString()) {
+      if (eventDate && eventDate > getTodayDayString(new Date(), context.householdTimeZone)) {
         return { status: "error", message: "Planned recipes cannot be reviewed yet." };
       }
 
-      const imageUrl = image
-        ? (await uploadReviewImage(image, context.householdId)).url
-        : null;
+      const imageUrl = image ? await uploadImage(image, `reviews/${context.householdId}/review`) : null;
+      unusedImageUrl = imageUrl;
 
-      let resolvedEventId = linkedEvent?.eventId ?? null;
-
-      if (!resolvedEventId && eatenOn) {
-        resolvedEventId = await insertRecipeEvent(db, {
-          householdId: context.householdId,
-          recipeId: recipe.recipeId,
-          date: eatenOn,
-          clerkUserId: context.clerkUserId,
-          now,
-        });
-      }
-
-      await db.insert(householdRecipeReviews)
-        .values({
-          householdId: context.householdId,
-          recipeId: recipe.recipeId,
-          recipeVersionId: primaryVersion?.recipeVersionId ?? null,
-          eventId: resolvedEventId,
-          reviewedByClerkUserId: context.clerkUserId,
-          ratingValue,
-          eatenOn: resolvedEventId ? null : eatenOn,
-          note,
-          imageUrl,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
+      await sqlite.transaction(async (tx) => {
+        const resolvedEventId = linkedEvent?.eventId ?? (eatenOn
+          ? await resolveReviewEvent(tx, { context, recipeId: recipe.recipeId, date: eatenOn, currentEvent: null, now })
+          : null);
+        await tx.insert(householdRecipeReviews)
+          .values({
+            householdId: context.householdId,
+            recipeId: recipe.recipeId,
+            recipeVersionId: primaryVersion?.recipeVersionId ?? null,
+            eventId: resolvedEventId,
+            reviewedByClerkUserId: context.clerkUserId,
+            ratingValue,
+            eatenOn: null,
+            note,
+            imageUrl,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+      });
+      unusedImageUrl = null;
     } finally {
       await sqlite.close();
     }
 
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
+    revalidateAll([...recipePaths(recipeId), "/history"]);
     return {
       status: "success",
       message: "Review saved to meal history.",
     };
   } catch (error) {
     return toErrorState(error, "Unable to save this review.");
+  } finally {
+    await deleteUploadedImage(unusedImageUrl);
   }
 },
   {
@@ -2652,10 +2464,11 @@ export const updateRecipeReviewAction = withActionLogging(
     return { status: "error", message: "Choose the date you ate this meal." };
   }
 
-  if (image && (!REVIEW_IMAGE_TYPES.has(image.type) || image.size > MAX_REVIEW_IMAGE_BYTES)) {
-    return { status: "error", message: "Use a JPG, PNG, or WebP photo no larger than 10 MB." };
+  if (image && !isAcceptedImage(image)) {
+    return { status: "error", message: `Use a JPG, PNG, or WebP photo no larger than ${MAX_UPLOAD_LABEL}.` };
   }
 
+  let unusedImageUrl: string | null = null;
   try {
     const context = await requireHouseholdContext();
     const { db, sqlite } = await openDatabase();
@@ -2676,54 +2489,47 @@ export const updateRecipeReviewAction = withActionLogging(
         return { status: "error", message: "You do not have permission to edit this review." };
       }
 
-      const effectiveEventId = eventId ?? review.eventId ?? null;
-      const linkedEvent = effectiveEventId
+      const requestedEvent = eventId
         ? await db.query.householdRecipeEvents.findFirst({
-          where: (table, { and, eq }) => and(eq(table.eventId, effectiveEventId), eq(table.householdId, context.householdId)),
+          where: (table, { and, eq }) => and(eq(table.eventId, eventId), eq(table.householdId, context.householdId)),
+          with: { review: { columns: { reviewId: true } } },
         })
         : null;
 
-      if (effectiveEventId && !linkedEvent) {
+      if (eventId && !requestedEvent) {
         return { status: "error", message: "Recipe event was not found." };
       }
+      if (requestedEvent && requestedEvent.recipeId !== review.recipeId) {
+        return { status: "error", message: "Recipe event does not match this recipe." };
+      }
+      if (requestedEvent?.review && requestedEvent.review.reviewId !== review.reviewId) {
+        return { status: "error", message: "This meal already has a review." };
+      }
 
-      const eventDate = linkedEvent?.date ?? eatenOn ?? review.eatenOn;
+      const currentEvent = requestedEvent ?? review.event;
+      const date = formData.has("eatenOn") ? eatenOn : requestedEvent?.date ?? null;
 
-      if (eventDate && eventDate > getTodayDayString()) {
+      if (date && date > getTodayDayString(new Date(), context.householdTimeZone)) {
         return { status: "error", message: "Planned recipes cannot be reviewed yet." };
       }
 
-      const imageUrl = image
-        ? (await uploadReviewImage(image, context.householdId)).url
-        : removeImage
-          ? null
-          : review.imageUrl;
+      const uploadedImageUrl = image ? await uploadImage(image, `reviews/${context.householdId}/review`) : null;
+      unusedImageUrl = uploadedImageUrl;
+      const imageUrl = uploadedImageUrl ?? (removeImage ? null : review.imageUrl);
+      const now = new Date().toISOString();
 
-      let nextEventId = linkedEvent?.eventId ?? review.eventId ?? null;
+      await sqlite.transaction(async (tx) => {
+        const nextEventId = date
+          ? await resolveReviewEvent(tx, { context, recipeId: review.recipeId, date, currentEvent, now })
+          : null;
+        await tx.update(householdRecipeReviews)
+          .set({ eventId: nextEventId, ratingValue, eatenOn: null, note, imageUrl, updatedAt: now })
+          .where(eq(householdRecipeReviews.reviewId, reviewId))
+          .run();
+      });
+      unusedImageUrl = imageUrl === review.imageUrl ? null : review.imageUrl;
 
-      if (!nextEventId && eatenOn) {
-        nextEventId = await insertRecipeEvent(db, {
-          householdId: context.householdId,
-          recipeId: review.recipeId,
-          date: eatenOn,
-          clerkUserId: context.clerkUserId,
-          now: new Date().toISOString(),
-        });
-      }
-
-      await db.update(householdRecipeReviews)
-        .set({
-          eventId: nextEventId,
-          ratingValue,
-          eatenOn: nextEventId ? null : eatenOn,
-          note,
-          imageUrl,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(householdRecipeReviews.reviewId, reviewId))
-        .run();
-
-      revalidateAll(recipeScopedPaths(undefined, review.recipeId));
+      revalidateAll([...recipePaths(review.recipeId), "/history"]);
       return {
         status: "success",
         message: "Review updated.",
@@ -2733,6 +2539,8 @@ export const updateRecipeReviewAction = withActionLogging(
     }
   } catch (error) {
     return toErrorState(error, "Unable to update this review.");
+  } finally {
+    await deleteUploadedImage(unusedImageUrl);
   }
 },
   {
@@ -2758,6 +2566,7 @@ export const deleteRecipeReviewAction = withActionLogging(
     return { status: "error", message: "Review ID is required." };
   }
 
+  let unusedImageUrl: string | null = null;
   try {
     const context = await requireHouseholdContext();
     const { db, sqlite } = await openDatabase();
@@ -2776,8 +2585,9 @@ export const deleteRecipeReviewAction = withActionLogging(
       }
 
       await db.delete(householdRecipeReviews).where(eq(householdRecipeReviews.reviewId, reviewId)).run();
+      unusedImageUrl = review.imageUrl;
 
-      revalidateAll(recipeScopedPaths(undefined, review.recipeId));
+      revalidateAll([...recipePaths(review.recipeId), "/history"]);
       return {
         status: "success",
         message: "Review deleted.",
@@ -2787,6 +2597,8 @@ export const deleteRecipeReviewAction = withActionLogging(
     }
   } catch (error) {
     return toErrorState(error, "Unable to delete this review.");
+  } finally {
+    await deleteUploadedImage(unusedImageUrl);
   }
 },
   {
@@ -2807,6 +2619,7 @@ export const deleteRecipeEventAction = withActionLogging(
       return { status: "error", message: "Event ID is required." };
     }
 
+    let unusedImageUrl: string | null = null;
     try {
       const context = await requireHouseholdContext();
       const { db, sqlite } = await openDatabase();
@@ -2834,17 +2647,19 @@ export const deleteRecipeEventAction = withActionLogging(
           };
         }
 
-        if (event.review) {
-          await db.delete(householdRecipeReviews)
-            .where(eq(householdRecipeReviews.reviewId, event.review.reviewId))
+        await sqlite.transaction(async (tx) => {
+          if (event.review) {
+            await tx.delete(householdRecipeReviews)
+              .where(eq(householdRecipeReviews.reviewId, event.review.reviewId))
+              .run();
+          }
+          await tx.delete(householdRecipeEvents)
+            .where(eq(householdRecipeEvents.eventId, eventId))
             .run();
-        }
+        });
+        unusedImageUrl = event.review?.imageUrl ?? null;
 
-        await db.delete(householdRecipeEvents)
-          .where(eq(householdRecipeEvents.eventId, eventId))
-          .run();
-
-        revalidateAll(recipeScopedPaths(undefined, event.recipeId));
+        revalidateAll([...recipePaths(event.recipeId), "/history"]);
         return {
           status: "success",
           message: "Meal history entry removed.",
@@ -2854,6 +2669,8 @@ export const deleteRecipeEventAction = withActionLogging(
       }
     } catch (error) {
       return toErrorState(error, "Unable to remove this meal history entry.");
+    } finally {
+      await deleteUploadedImage(unusedImageUrl);
     }
   },
   {
@@ -2865,26 +2682,16 @@ export const deleteRecipeEventAction = withActionLogging(
   },
 );
 
-type ReviewMode = "match_existing" | "create_new";
 type RecipeMeasurementInput = { amountText: string; unit: string };
-type RecipeIngredientInput = { id: string; originalText: string; amountText?: string | null; unit?: string | null; ingredientText?: string | null; notes: string | null; measurements?: RecipeMeasurementInput[] };
+type RecipeIngredientInput = {
+  id: string;
+  amountText?: string | null;
+  unit?: string | null;
+  ingredientText?: string | null;
+  notes: string | null;
+  measurements?: RecipeMeasurementInput[];
+};
 type RecipeStepInput = { id: string; section: string | null; text: string };
-
-function toReviewMode(value: string): ReviewMode {
-  return value === "create_new" ? "create_new" : "match_existing";
-}
-
-function toChecked(value: FormDataEntryValue | null) {
-  return value === "on" || value === "true" || value === "1";
-}
-
-function toIngredientKind(value: string): IngredientKind | null {
-  if (value === "family" || value === "base" || value === "leaf") {
-    return value;
-  }
-
-  return null;
-}
 
 function toRecipeExtractionFeedbackCategory(value: string): RecipeExtractionFeedbackCategory | null {
   if (
@@ -2902,19 +2709,6 @@ function toRecipeExtractionFeedbackCategory(value: string): RecipeExtractionFeed
   return null;
 }
 
-function parseIngredientReviewSuggestions(value: FormDataEntryValue | null): IngredientReviewSuggestionView[] {
-  if (!value) {
-    return [];
-  }
-
-  try {
-    const parsed = JSON.parse(String(value));
-    return Array.isArray(parsed) ? parsed.filter(isIngredientReviewSuggestion) : [];
-  } catch {
-    return [];
-  }
-}
-
 function parseJsonStringArrayCount(value: FormDataEntryValue | null) {
   if (!value) {
     return 0;
@@ -2930,20 +2724,21 @@ function parseJsonStringArrayCount(value: FormDataEntryValue | null) {
   }
 }
 
+/** Returns null when the field is missing or any item is invalid, so callers never mistake that for a deletion. */
 function parseRecipeContentItems<T>(
   value: FormDataEntryValue | null,
   validator: (item: unknown) => item is T,
-): T[] {
-  if (!value) {
-    return [];
-  }
-
+): T[] | null {
   try {
-    const parsed = JSON.parse(String(value));
-    return Array.isArray(parsed) ? parsed.filter(validator) : [];
+    const parsed: unknown = JSON.parse(String(value ?? ""));
+    return Array.isArray(parsed) && parsed.every(validator) ? parsed : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function isOptionalText(value: unknown) {
+  return value === undefined || value === null || typeof value === "string";
 }
 
 function isRecipeIngredientInput(value: unknown): value is RecipeIngredientInput {
@@ -2952,48 +2747,108 @@ function isRecipeIngredientInput(value: unknown): value is RecipeIngredientInput
   }
 
   const item = value as Record<string, unknown>;
-  return typeof item.id === "string" && typeof item.originalText === "string" &&
+  return typeof item.id === "string" &&
     (typeof item.notes === "string" || item.notes === null) &&
-    (item.amountText === undefined || typeof item.amountText === "string" || item.amountText === null) &&
-    (item.unit === undefined || typeof item.unit === "string" || item.unit === null) &&
-    (item.ingredientText === undefined || typeof item.ingredientText === "string" || item.ingredientText === null) &&
-    (item.measurements === undefined || (Array.isArray(item.measurements) && item.measurements.every((measurement) => measurement && typeof measurement === "object" && typeof (measurement as Record<string, unknown>).amountText === "string" && typeof (measurement as Record<string, unknown>).unit === "string")));
+    isOptionalText(item.amountText) && isOptionalText(item.unit) && isOptionalText(item.ingredientText) &&
+    (item.measurements === undefined || (Array.isArray(item.measurements) && item.measurements.every(isRecipeMeasurementInput)));
 }
 
 function isRecipeMeasurementInput(value: unknown): value is RecipeMeasurementInput {
   if (!value || typeof value !== "object") return false;
   const measurement = value as Record<string, unknown>;
-  return typeof measurement.amountText === "string" && measurement.amountText.trim().length > 0 && typeof measurement.unit === "string" && measurement.unit.trim().length > 0;
+  return typeof measurement.amountText === "string" && typeof measurement.unit === "string";
 }
 
-function toStructuredIngredientValues(ingredient: RecipeIngredientInput) {
-  const measurements = (ingredient.measurements ?? (ingredient.amountText?.trim() && ingredient.unit?.trim() ? [{ amountText: ingredient.amountText, unit: ingredient.unit }] : [])).map((measurement) => ({ amountText: measurement.amountText.trim(), unit: measurement.unit.trim() })).filter((measurement) => measurement.amountText && measurement.unit);
-  const ingredientText = ingredient.ingredientText?.trim() || ingredient.originalText.trim();
-  const notes = ingredient.notes?.trim() || null;
+type StoredQuantity = { amountText: string | null; unit: string | null; measurements: RecipeMeasurementInput[] };
+
+/**
+ * A lone amount without a unit ("2 eggs") lives on the ingredient row; anything
+ * with a unit lives in the measurements table. Pass `stored`
+ * when the form could not show the saved amount, so it is kept unless replaced.
+ */
+function resolveIngredientQuantity(submitted: RecipeMeasurementInput[], stored?: StoredQuantity) {
+  let measurements = submitted
+    .map((measurement) => ({ amountText: measurement.amountText.trim(), unit: measurement.unit.trim() }))
+    .filter((measurement) => measurement.amountText);
+  if (measurements.length === 0 && stored?.amountText?.trim() && stored.measurements.length === 0) {
+    measurements = [{ amountText: stored.amountText.trim(), unit: stored.unit?.trim() ?? "" }];
+  }
+
+  const hasUnits = measurements.some((measurement) => measurement.unit);
+  const amountText = hasUnits ? null : measurements[0]?.amountText ?? null;
   return {
-    originalText: [formatIngredientMeasurements(measurements.map((measurement) => ({ ...measurement, ...parseAmountText(measurement.amountText) }))), ingredientText].filter(Boolean).join(" ") + (notes ? `, ${notes}` : ""),
-    amountText: null,
-    amountValue: null,
-    amountMaxValue: null,
-    unit: null,
-    ingredientText,
-    notes,
-    measurements,
+    measurements: hasUnits ? measurements : [],
+    amount: {
+      amountText,
+      ...(amountText ? parseAmountText(amountText) : { amountValue: null, amountMaxValue: null }),
+      unit: null,
+    },
   };
 }
 
-async function replaceIngredientMeasurements(db: any, householdId: string, recipeId: string, ingredientId: string, measurements: RecipeMeasurementInput[]) {
-  await db.delete(householdRecipeIngredientMeasurements).where(and(eq(householdRecipeIngredientMeasurements.ingredientId, ingredientId), eq(householdRecipeIngredientMeasurements.recipeId, recipeId))).run();
-  if (measurements.length === 0) return;
-  await db.insert(householdRecipeIngredientMeasurements).values(measurements.map((measurement, position) => ({
+function getSubmittedMeasurements(ingredient: RecipeIngredientInput) {
+  if (ingredient.measurements?.length || !ingredient.amountText?.trim()) return ingredient.measurements ?? [];
+  return [{ amountText: ingredient.amountText, unit: ingredient.unit ?? "" }];
+}
+
+/** The recipe editor cannot show an amount that has no unit and was never read as a number. */
+function hasHiddenAmount(stored: StoredIngredient) {
+  return stored.measurements.length === 0 && Boolean(stored.amountText?.trim()) && stored.amountValue === null && !stored.unit;
+}
+
+function isIngredientUnchanged(ingredient: RecipeIngredientInput, stored: StoredIngredient) {
+  const summarize = (measurements: RecipeMeasurementInput[]) => JSON.stringify(measurements.map(({ amountText, unit }) => [amountText.trim(), unit.trim()]));
+  const storedQuantity = stored.measurements.length === 0 && stored.amountText ? [{ amountText: stored.amountText, unit: stored.unit ?? "" }] : stored.measurements;
+  const submitted = getSubmittedMeasurements(ingredient);
+  const quantityUnchanged = summarize(submitted) === summarize(storedQuantity) ||
+    (submitted.length === 0 && hasHiddenAmount(stored));
+  return quantityUnchanged &&
+    ingredient.ingredientText?.trim() === (stored.ingredientText ?? stored.originalText).trim() &&
+    (ingredient.notes?.trim() || null) === (stored.notes?.trim() || null);
+}
+
+function toStructuredIngredientValues(ingredient: RecipeIngredientInput, stored?: StoredIngredient) {
+  const { measurements, amount } = resolveIngredientQuantity(
+    getSubmittedMeasurements(ingredient),
+    stored && hasHiddenAmount(stored) ? stored : undefined,
+  );
+  const ingredientText = ingredient.ingredientText?.trim() ?? "";
+  const notes = ingredient.notes?.trim() || null;
+  const quantityText = amount.amountText ?? formatIngredientMeasurements(measurements.map((measurement) => ({ ...measurement, ...parseAmountText(measurement.amountText) })));
+  return {
+    measurements,
+    values: {
+      ...amount,
+      originalText: [quantityText, ingredientText].filter(Boolean).join(" ") + (notes ? `, ${notes}` : ""),
+      ingredientText,
+      notes,
+    },
+  };
+}
+
+async function replaceIngredientMeasurements(
+  db: DatabaseExecutor,
+  householdId: string,
+  recipeId: string,
+  changes: Array<{ ingredientId: string; measurements: RecipeMeasurementInput[] }>,
+) {
+  if (changes.length === 0) return;
+  await db.delete(householdRecipeIngredientMeasurements)
+    .where(and(
+      eq(householdRecipeIngredientMeasurements.recipeId, recipeId),
+      inArray(householdRecipeIngredientMeasurements.ingredientId, changes.map((change) => change.ingredientId)),
+    ))
+    .run();
+  const rows = changes.flatMap(({ ingredientId, measurements }) => measurements.map((measurement, index) => ({
     householdId,
     recipeId,
     ingredientId,
-    position: position + 1,
+    position: index + 1,
     amountText: measurement.amountText,
     ...parseAmountText(measurement.amountText),
     unit: measurement.unit,
-  }))).run();
+  })));
+  if (rows.length > 0) await db.insert(householdRecipeIngredientMeasurements).values(rows).run();
 }
 
 function isRecipeStepInput(value: unknown): value is RecipeStepInput {
@@ -3009,102 +2864,6 @@ function isNewRecipeContentItem(id: string) {
   return id.startsWith("new-");
 }
 
-function isIngredientReviewSuggestion(value: unknown): value is IngredientReviewSuggestionView {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-
-  const suggestion = value as Record<string, unknown>;
-
-  return (
-    (suggestion.action === "match_existing" ||
-      suggestion.action === "create_new" ||
-      suggestion.action === "keep_unresolved") &&
-    typeof suggestion.confidence === "number" &&
-    typeof suggestion.reason === "string"
-  );
-}
-
-function resolveReviewSubmission(input: {
-  selectedCanonicalIngredientId: string | null;
-  newCanonicalName: string | null;
-  parentCanonicalIngredientId: string | null;
-  ingredientKind: IngredientKind | null;
-  attributes: string[];
-  reviewMode: ReviewMode;
-  acceptedSuggestion: IngredientReviewSuggestionView | null;
-  acceptCurrentSuggestion: boolean;
-  fallbackSuggestedCanonicalIngredientId: string | null;
-  fallbackSuggestedCanonicalName: string | null;
-  fallbackSuggestedParentCanonicalIngredientId: string | null;
-  fallbackSuggestedIngredientKind: IngredientKind | null;
-  fallbackSuggestedAttributes: string[];
-}) {
-  if (input.acceptedSuggestion) {
-    if (input.acceptedSuggestion.action === "match_existing" && input.acceptedSuggestion.canonicalIngredientId) {
-      return {
-        mode: "match_existing" as const,
-        canonicalIngredientId: input.acceptedSuggestion.canonicalIngredientId,
-        attributes: normalizeAttributes(input.acceptedSuggestion.attributes),
-      };
-    }
-
-    if (input.acceptedSuggestion.action === "create_new" && input.acceptedSuggestion.newCanonicalName) {
-      return {
-        mode: "create_new" as const,
-        displayName: input.acceptedSuggestion.newCanonicalName,
-        parentCanonicalIngredientId: input.acceptedSuggestion.parentCanonicalIngredientId,
-        ingredientKind: input.acceptedSuggestion.ingredientKind ?? (input.acceptedSuggestion.parentCanonicalIngredientId ? "leaf" : "leaf"),
-        attributes: normalizeAttributes(input.acceptedSuggestion.attributes),
-      };
-    }
-  }
-
-  if (input.acceptCurrentSuggestion) {
-    if (input.fallbackSuggestedCanonicalIngredientId) {
-      return {
-        mode: "match_existing" as const,
-        canonicalIngredientId: input.fallbackSuggestedCanonicalIngredientId,
-        attributes: input.fallbackSuggestedAttributes,
-      };
-    }
-
-    if (input.fallbackSuggestedCanonicalName) {
-      return {
-        mode: "create_new" as const,
-        displayName: input.fallbackSuggestedCanonicalName,
-        parentCanonicalIngredientId: input.fallbackSuggestedParentCanonicalIngredientId,
-        ingredientKind: input.fallbackSuggestedIngredientKind ?? (input.fallbackSuggestedParentCanonicalIngredientId ? "leaf" : "leaf"),
-        attributes: input.fallbackSuggestedAttributes,
-      };
-    }
-  }
-
-  if (input.reviewMode === "create_new") {
-    if (!input.newCanonicalName) {
-      return null;
-    }
-
-    return {
-      mode: "create_new" as const,
-      displayName: input.newCanonicalName,
-      parentCanonicalIngredientId: input.parentCanonicalIngredientId,
-      ingredientKind: input.ingredientKind ?? (input.parentCanonicalIngredientId ? "leaf" : "leaf"),
-      attributes: input.attributes,
-    };
-  }
-
-  if (!input.selectedCanonicalIngredientId) {
-    return null;
-  }
-
-  return {
-    mode: "match_existing" as const,
-    canonicalIngredientId: input.selectedCanonicalIngredientId,
-    attributes: input.attributes,
-  };
-}
-
 async function runRecipeExtraction(formData: FormData, rerun: boolean): Promise<ActionState> {
   const recipeId = String(formData.get("recipeId") ?? "").trim();
 
@@ -3112,16 +2871,13 @@ async function runRecipeExtraction(formData: FormData, rerun: boolean): Promise<
     return { status: "error", message: "Recipe ID is required." };
   }
 
-  const pinId = await getRecipeHouseholdPinId(recipeId);
-
-  if (!pinId) {
-    return { status: "error", message: `Recipe ${recipeId} was not found.` };
-  }
-
   try {
-    const context = await requireHouseholdContext();
+    const { household: context } = await requireOwnerOrAdminSettingsAccess();
+    if (!(await getRecipeHouseholdPinId(recipeId))) {
+      return { status: "error", message: `Recipe ${recipeId} was not found.` };
+    }
     const result = await extractRecipes({ householdId: context.householdId, recipeId, rerun });
-    revalidateAll(recipeScopedPaths(undefined, recipeId));
+    revalidateAll(recipePaths(recipeId));
     return {
       status: "success",
       message: `Processed recipe ${recipeId}. Extracted ${result.extracted}, review ${result.reviewNeeded}, failed ${result.failed}.`,
@@ -3153,7 +2909,7 @@ function buildRecipeVersionSnapshot(recipe: {
   recipeInstructions: {
     title: string | null; description: string | null; imageUrl: string | null;
     canonicalUrl: string | null; yieldText: string | null; prepTime: string | null; cookTime: string | null; totalTime: string | null;
-    ingredients: Array<{ ingredientId: string; originalText: string; amountText: string | null; amountValue: number | null; amountMaxValue: number | null; unit: string | null; ingredientText: string | null; notes: string | null; canonicalIngredientId: string | null; attributesJson: string | null; normalizationStatus: string; measurements?: Array<{ ingredientMeasurementId: string; amountText: string; amountValue: number | null; amountMaxValue: number | null; unit: string }> }>;
+    ingredients: Array<{ ingredientId: string; originalText: string; amountText: string | null; amountValue: number | null; amountMaxValue: number | null; unit: string | null; ingredientText: string | null; notes: string | null; canonicalIngredientId: string | null; canonicalIngredient: { displayName: string } | null; attributesJson: string | null; normalizationStatus: string; measurements?: Array<{ ingredientMeasurementId: string; amountText: string; amountValue: number | null; amountMaxValue: number | null; unit: string }> }>;
     steps: Array<{ stepId: string; section: string | null; text: string }>;
   } | null;
 }) {
@@ -3174,8 +2930,8 @@ function buildRecipeVersionSnapshot(recipe: {
       measurements: (ingredient.measurements ?? []).map((measurement) => ({ id: measurement.ingredientMeasurementId, amountText: measurement.amountText, amountValue: measurement.amountValue, amountMaxValue: measurement.amountMaxValue, unit: measurement.unit })),
       amount: ingredient.amountText, amountValue: ingredient.amountValue, amountMaxValue: ingredient.amountMaxValue,
       unit: ingredient.unit, parsedText: ingredient.ingredientText, notes: ingredient.notes,
-      canonicalIngredientId: ingredient.canonicalIngredientId, canonicalName: null,
-      attributes: ingredient.attributesJson ? JSON.parse(ingredient.attributesJson) : [],
+      canonicalIngredientId: ingredient.canonicalIngredientId, canonicalName: ingredient.canonicalIngredient?.displayName ?? null,
+      attributes: parseStringArray(ingredient.attributesJson),
       normalizationStatus: ingredient.normalizationStatus === "confirmed" ? "confirmed" : ingredient.normalizationStatus === "auto_matched" ? "auto_matched" : "needs_review",
     })),
     steps: (instructions?.steps ?? []).map((step) => ({ id: step.stepId, section: step.section, text: step.text })),
@@ -3193,28 +2949,34 @@ function parseCustomRecipeLines(value: FormDataEntryValue | null) {
   }
 }
 
-async function insertRecipeEvent(
-  db: DatabaseHandle,
-  input: {
-    householdId: string;
-    recipeId: string;
-    date: string;
-    clerkUserId: string;
-    now: string;
-  },
-) {
-  const result = await db.insert(householdRecipeEvents)
-    .values({
-      householdId: input.householdId,
-      recipeId: input.recipeId,
-      date: input.date,
-      createdByClerkUserId: input.clerkUserId,
-      createdAt: input.now,
-      updatedAt: input.now,
-    })
-    .returning();
+/** Finds the meal a dated review belongs to: the current one, a free one that day, the current one moved, or a new one. */
+async function resolveReviewEvent(tx: DatabaseExecutor, input: {
+  context: { householdId: string; clerkUserId: string; role: "owner" | "member" };
+  recipeId: string;
+  date: string;
+  currentEvent: { eventId: string; date: string; createdByClerkUserId: string | null } | null;
+  now: string;
+}) {
+  const { context, recipeId, date, currentEvent, now } = input;
+  if (currentEvent?.date === date) return currentEvent.eventId;
 
-  return result[0]?.eventId ?? null;
+  const sameDayEvents = await tx.query.householdRecipeEvents.findMany({
+    where: (table, { and, eq }) => and(eq(table.householdId, context.householdId), eq(table.recipeId, recipeId), eq(table.date, date)),
+    columns: { eventId: true },
+    with: { review: { columns: { reviewId: true } } },
+  });
+  const freeEvent = sameDayEvents.find((event) => !event.review);
+  if (freeEvent) return freeEvent.eventId;
+
+  if (currentEvent && canManageRecipeEvent(context, currentEvent.createdByClerkUserId, null)) {
+    await tx.update(householdRecipeEvents).set({ date, updatedAt: now }).where(eq(householdRecipeEvents.eventId, currentEvent.eventId)).run();
+    return currentEvent.eventId;
+  }
+
+  const [created] = await tx.insert(householdRecipeEvents)
+    .values({ householdId: context.householdId, recipeId, date, createdByClerkUserId: context.clerkUserId, createdAt: now, updatedAt: now })
+    .returning();
+  return created!.eventId;
 }
 
 function canManageRecipeReview(
@@ -3225,7 +2987,7 @@ function canManageRecipeReview(
 }
 
 function canManageRecipeEvent(
-  context: Awaited<ReturnType<typeof requireHouseholdContext>>,
+  context: { role: "owner" | "member"; clerkUserId: string },
   createdByClerkUserId: string | null,
   review: {
     reviewedByClerkUserId: string | null;

@@ -2,7 +2,14 @@ import { createId } from "@paralleldrive/cuid2";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
-import { generateObject, type ModelMessage } from "ai";
+import {
+  APICallError,
+  generateObject,
+  NoObjectGeneratedError,
+  RetryError,
+  type JSONValue,
+  type ModelMessage,
+} from "ai";
 import { eq } from "drizzle-orm";
 import { z, type ZodTypeAny } from "zod";
 
@@ -14,7 +21,7 @@ import {
   type householdAiConnections as householdAiConnectionsTable,
 } from "@/lib/server/db";
 import { AuthorizationError } from "@/lib/server/errors";
-import { logError } from "@/lib/server/logger";
+import { logWarn } from "@/lib/server/logger";
 import { decryptSecret, encryptSecret } from "@/lib/server/security";
 
 export type AiProvider = "openai" | "anthropic" | "google" | "openrouter";
@@ -58,6 +65,31 @@ type StructuredGenerationArgs<TSchema extends ZodTypeAny> = {
   database?: DatabaseClient;
 };
 
+export type AiFailureReason =
+  | "not_configured"
+  | "invalid_key"
+  | "quota"
+  | "model_unavailable"
+  | "timeout"
+  | "cancelled"
+  | "invalid_output"
+  | "provider_error";
+
+type RecipePickerGenerationArgs<TSchema extends ZodTypeAny> = {
+  config: StoredAiConfig;
+  system: string;
+  messages: ModelMessage[];
+  schema: TSchema;
+  signal?: AbortSignal;
+};
+
+const PICKER_TIMEOUT_MS = 20_000;
+// Reasoning counts toward this cap, so it is well above the size of a reply.
+const PICKER_MAX_OUTPUT_TOKENS = 4_000;
+const CONNECTION_TEST_TIMEOUT_MS = 20_000;
+// The installed Anthropic SDK does not know the current models and would cap them at 4,096 tokens.
+const ANTHROPIC_MAX_OUTPUT_TOKENS = 16_000;
+
 type VideoGenerationArgs<TSchema extends ZodTypeAny> = StructuredGenerationArgs<TSchema> & {
   videoUrl: string;
   mediaType: string;
@@ -66,53 +98,77 @@ type VideoGenerationArgs<TSchema extends ZodTypeAny> = StructuredGenerationArgs<
 const AI_MODEL_CATALOG: Record<AiProvider, AiModelOption[]> = {
   openai: [
     {
-      id: "gpt-4o-mini",
-      label: "GPT-4o mini",
-      description: "Fast and cost-efficient for structured parsing.",
+      id: "gpt-6-luna",
+      label: "GPT-6 Luna",
+      description: "Fast and cost-efficient for everyday parsing and recipe picks.",
     },
     {
-      id: "gpt-4.1",
-      label: "GPT-4.1",
-      description: "Higher-quality parsing when you want extra accuracy.",
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2 Sol",
+      description: "Higher-quality results when you want extra accuracy.",
     },
   ],
   anthropic: [
     {
-      id: "claude-3-5-sonnet-latest",
-      label: "Claude 3.5 Sonnet",
-      description: "Balanced quality and speed for extraction work.",
+      id: "claude-haiku-5-5",
+      label: "Claude Haiku 5.5",
+      description: "Fast and cost-efficient for everyday parsing and recipe picks.",
     },
     {
-      id: "claude-3-7-sonnet-latest",
-      label: "Claude 3.7 Sonnet",
+      id: "claude-sonnet-5-6",
+      label: "Claude Sonnet 5.6",
       description: "Higher-quality reasoning for trickier recipe pages.",
     },
   ],
   google: [
     {
-      id: "gemini-2.5-flash",
-      label: "Gemini 2.5 Flash",
-      description: "Fast structured parsing for routine imports.",
+      id: "gemini-3.5-flash-lite",
+      label: "Gemini 3.5 Flash-Lite",
+      description: "Fast and cost-efficient for everyday parsing and recipe picks.",
     },
     {
-      id: "gemini-2.5-pro",
-      label: "Gemini 2.5 Pro",
+      id: "gemini-3.8-flash",
+      label: "Gemini 3.8 Flash",
       description: "More capable parsing for harder extractions.",
     },
   ],
   openrouter: [
     {
-      id: "openai/gpt-4o-mini",
-      label: "OpenRouter · GPT-4o mini",
-      description: "Reliable low-cost routed option.",
+      id: "openai/gpt-6-luna",
+      label: "OpenRouter · GPT-6 Luna",
+      description: "Low-cost routed option for everyday parsing and recipe picks.",
     },
     {
-      id: "anthropic/claude-3.5-sonnet",
-      label: "OpenRouter · Claude 3.5 Sonnet",
-      description: "Balanced routed option for recipe parsing.",
+      id: "anthropic/claude-sonnet-5.6",
+      label: "OpenRouter · Claude Sonnet 5.6",
+      description: "Higher-quality routed option for trickier recipe pages.",
     },
   ],
 };
+
+/** Saved connections keep the model they were created with, so retired ids are mapped when read. */
+const RETIRED_MODEL_REPLACEMENTS: Record<AiProvider, Record<string, string>> = {
+  openai: {
+    "gpt-4o-mini": "gpt-6-luna",
+    "gpt-4.1": "gpt-6.2-sol",
+  },
+  anthropic: {
+    "claude-3-5-sonnet-latest": "claude-sonnet-5-6",
+    "claude-3-7-sonnet-latest": "claude-sonnet-5-6",
+  },
+  google: {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+  },
+  openrouter: {
+    "openai/gpt-4o-mini": "openai/gpt-6-luna",
+    "anthropic/claude-3.5-sonnet": "anthropic/claude-sonnet-5.6",
+  },
+};
+
+export function resolveCurrentAiModel(provider: AiProvider, model: string) {
+  return RETIRED_MODEL_REPLACEMENTS[provider][model] ?? model;
+}
 
 const PROVIDER_LABELS: Record<AiProvider, string> = {
   openai: "OpenAI",
@@ -145,9 +201,22 @@ export async function getHouseholdAiConnectionSummary(
   return readHouseholdAiConnectionSummary(householdId);
 }
 
-export async function getHouseholdAiConnectionStatus(householdId: string) {
-  const summary = await readHouseholdAiConnectionSummary(householdId);
-  return summary.status;
+export async function getHouseholdAiConnectionStatus(
+  householdId: string,
+  database?: DatabaseClient,
+): Promise<AiConnectionStatus> {
+  const handle = database ? null : await openDatabase();
+  const db = database ?? handle!.db;
+
+  try {
+    const connection = await db.query.householdAiConnections.findFirst({
+      where: (table, { eq }) => eq(table.householdId, householdId),
+      columns: { connectionStatus: true },
+    });
+    return connection ? toConnectionStatus(connection.connectionStatus) : "not_connected";
+  } finally {
+    await handle?.sqlite.close();
+  }
 }
 
 async function readHouseholdAiConnectionSummary(
@@ -175,14 +244,17 @@ async function readHouseholdAiConnectionSummary(
     }
 
     const provider = isAiProvider(connection.provider) ? connection.provider : null;
-    const modelOption = provider ? getModelOption(provider, connection.model) : null;
+    const model = provider
+      ? resolveCurrentAiModel(provider, connection.model)
+      : connection.model;
+    const modelOption = provider ? getModelOption(provider, model) : null;
 
     return {
       status: toConnectionStatus(connection.connectionStatus),
       provider,
       providerLabel: provider ? PROVIDER_LABELS[provider] : connection.provider,
-      model: connection.model,
-      modelLabel: modelOption?.label ?? connection.model,
+      model,
+      modelLabel: modelOption?.label ?? model,
       lastTestedAt: connection.lastTestedAt,
       lastTestStatus: connection.lastTestStatus,
       lastTestError: connection.lastTestError,
@@ -276,7 +348,10 @@ export async function testHouseholdAiConnection(args: {
   try {
     const { object } = await generateObject({
       model: getLanguageModel(args.provider, args.model, args.apiKey),
+      ...getProviderCallSettings(args.provider),
       schema: TEST_SCHEMA,
+      maxRetries: 1,
+      abortSignal: AbortSignal.timeout(CONNECTION_TEST_TIMEOUT_MS),
       prompt: [
         "Return a valid object that confirms the connection works.",
         "Set ok to true.",
@@ -299,16 +374,11 @@ export async function testHouseholdAiConnection(args: {
       error: null,
     };
   } catch (error) {
-    logError("ai.connection_test_failed", error, {
-      target: {
-        provider: args.provider,
-        model: args.model,
-      },
-    });
+    const reason = logAiFailure("connection_test", args, error);
     return {
       ok: false,
       status: "test_failed" as const,
-      error: "Unable to validate the AI connection. Check the provider, model, and API key, then try again.",
+      error: describeConnectionTestFailure(reason),
     };
   }
 }
@@ -348,15 +418,36 @@ export async function generateVideoRecipeExtractionWithHouseholdAi<
       abortSignal: args.signal,
     });
     return { object: object as z.infer<TSchema>, provider: "google" };
-  } catch {
+  } catch (error) {
+    logAiFailure("video_extraction", config, error, args.signal);
     return { object: null, reason: "video_request_failed" };
   }
 }
 
+/** Unlike the parsing helpers, reports why a call failed so the picker can tell the user. */
 export async function generateRecipePickerWithHouseholdAi<
   TSchema extends ZodTypeAny,
->(args: StructuredGenerationArgs<TSchema>) {
-  return generateHouseholdAiObject(args);
+>({ config, system, messages, schema, signal }: RecipePickerGenerationArgs<TSchema>): Promise<
+  | { ok: true; object: z.infer<TSchema> }
+  | { ok: false; reason: AiFailureReason }
+> {
+  const timeout = AbortSignal.timeout(PICKER_TIMEOUT_MS);
+
+  try {
+    const { object } = await generateObject({
+      model: getLanguageModel(config.provider, config.model, config.apiKey),
+      ...getProviderCallSettings(config.provider, { lowEffort: true }),
+      schema,
+      system,
+      messages,
+      maxOutputTokens: PICKER_MAX_OUTPUT_TOKENS,
+      maxRetries: 1,
+      abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    return { ok: true, object: object as z.infer<TSchema> };
+  } catch (error) {
+    return { ok: false, reason: logAiFailure("recipe_picker", config, error, signal) };
+  }
 }
 
 export async function generateIngredientSuggestionsWithHouseholdAi<
@@ -391,10 +482,15 @@ export async function getStoredHouseholdAiConfig(
       return null;
     }
 
+    const apiKey = readStoredApiKey(connection.apiKeyEncrypted);
+    if (!apiKey) {
+      return null;
+    }
+
     return {
       provider: connection.provider,
-      model: connection.model,
-      apiKey: decryptSecret(connection.apiKeyEncrypted),
+      model: resolveCurrentAiModel(connection.provider, connection.model),
+      apiKey,
     };
   } finally {
     await handle?.sqlite.close();
@@ -412,7 +508,7 @@ export async function getStoredHouseholdAiKey(householdId: string) {
       },
     });
 
-    return connection ? decryptSecret(connection.apiKeyEncrypted) : null;
+    return connection ? readStoredApiKey(connection.apiKeyEncrypted) : null;
   } finally {
     await sqlite.close();
   }
@@ -434,13 +530,113 @@ async function generateHouseholdAiObject<TSchema extends ZodTypeAny>({
   try {
     const { object } = await generateObject({
       model: getLanguageModel(config.provider, config.model, config.apiKey),
+      ...getProviderCallSettings(config.provider),
       schema,
       prompt,
       abortSignal: signal,
     });
 
     return object as z.infer<TSchema>;
+  } catch (error) {
+    logAiFailure("structured_generation", config, error, signal);
+    return null;
+  }
+}
+
+function getProviderCallSettings(
+  provider: AiProvider,
+  options: { lowEffort?: boolean } = {},
+): {
+  maxOutputTokens?: number;
+  providerOptions?: Record<string, Record<string, JSONValue>>;
+} {
+  switch (provider) {
+    case "anthropic":
+      return {
+        maxOutputTokens: ANTHROPIC_MAX_OUTPUT_TOKENS,
+        providerOptions: {
+          anthropic: {
+            // The SDK's fallback for models it does not know forces a tool call, which current models reject.
+            structuredOutputMode: "outputFormat",
+            ...(options.lowEffort ? { effort: "low" } : {}),
+          },
+        },
+      };
+    case "openai":
+      return options.lowEffort
+        ? { providerOptions: { openai: { forceReasoning: true, reasoningEffort: "low" } } }
+        : {};
+    case "google":
+      return options.lowEffort
+        ? { providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } } }
+        : {};
+    case "openrouter":
+      return {};
+  }
+}
+
+/** Logs what kind of failure it was, never provider messages, which can echo keys or prompts. */
+function logAiFailure(
+  feature: string,
+  target: { provider: AiProvider; model: string },
+  error: unknown,
+  signal?: AbortSignal,
+): AiFailureReason {
+  const cause = RetryError.isInstance(error) ? error.lastError : error;
+  const statusCode = APICallError.isInstance(cause) ? cause.statusCode ?? null : null;
+  const reason = classifyAiFailure(cause, statusCode, signal);
+
+  logWarn("ai.generation_failed", {
+    target: { provider: target.provider, model: target.model },
+    result: {
+      feature,
+      reason,
+      statusCode,
+      errorName: cause instanceof Error ? cause.name : "unknown",
+      finishReason: NoObjectGeneratedError.isInstance(cause) ? cause.finishReason ?? null : null,
+    },
+  });
+
+  return reason;
+}
+
+function classifyAiFailure(
+  error: unknown,
+  statusCode: number | null,
+  signal?: AbortSignal,
+): AiFailureReason {
+  if (signal?.aborted) return "cancelled";
+  if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+    return "timeout";
+  }
+  if (NoObjectGeneratedError.isInstance(error)) return "invalid_output";
+  if (statusCode === 401 || statusCode === 403) return "invalid_key";
+  if (statusCode === 402 || statusCode === 429) return "quota";
+  if (statusCode === 404) return "model_unavailable";
+  return "provider_error";
+}
+
+function describeConnectionTestFailure(reason: AiFailureReason) {
+  switch (reason) {
+    case "invalid_key":
+      return "The provider rejected this API key. Check the key and try again.";
+    case "quota":
+      return "The provider reports no remaining quota or credit for this key.";
+    case "model_unavailable":
+      return "This API key does not have access to the selected model.";
+    case "timeout":
+      return "The provider took too long to respond. Try again in a moment.";
+    default:
+      return "Unable to validate the AI connection. Check the provider, model, and API key, then try again.";
+  }
+}
+
+/** A key saved under a different encryption key cannot be read; treat it as not connected. */
+function readStoredApiKey(encrypted: string) {
+  try {
+    return decryptSecret(encrypted);
   } catch {
+    logWarn("ai.stored_key_unreadable");
     return null;
   }
 }
@@ -461,7 +657,7 @@ function getLanguageModel(provider: AiProvider, model: string, apiKey: string) {
           "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000",
           "X-Title": "Food Picker",
         },
-      })(model);
+      }).chat(model);
   }
 }
 

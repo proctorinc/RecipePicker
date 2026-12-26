@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
+  mockJoinHouseholdWithInvite,
+  mockAuth,
   mockGetCurrentUserAccess,
   mockRequireHouseholdContext,
   mockRequireHouseholdRole,
+  mockRequireOwnerOrAdminSettingsAccess,
   mockGetAiModelCatalog,
   mockGetStoredHouseholdAiKey,
   mockTestHouseholdAiConnection,
@@ -13,9 +16,12 @@ const {
   mockMarkRecipeParseJobQueueingFailure,
   mockSendRecipeParseJobRequestedEvent,
 } = vi.hoisted(() => ({
+  mockJoinHouseholdWithInvite: vi.fn(),
+  mockAuth: vi.fn(),
   mockGetCurrentUserAccess: vi.fn(),
   mockRequireHouseholdContext: vi.fn(),
   mockRequireHouseholdRole: vi.fn(),
+  mockRequireOwnerOrAdminSettingsAccess: vi.fn(),
   mockGetAiModelCatalog: vi.fn(),
   mockGetStoredHouseholdAiKey: vi.fn(),
   mockTestHouseholdAiConnection: vi.fn(),
@@ -26,12 +32,15 @@ const {
   mockSendRecipeParseJobRequestedEvent: vi.fn(),
 }));
 
+vi.mock("@clerk/nextjs/server", () => ({ auth: mockAuth }));
+
 vi.mock("@/lib/server/access", () => ({
   ADMIN_ROLE_OVERRIDE_COOKIE: "food-picker-admin-role-override",
   getCurrentUserAccess: mockGetCurrentUserAccess,
   normalizeRoleOverride: (value: unknown) =>
     value === "admin" || value === "owner" || value === "user" ? value : null,
   requireAdminAccess: vi.fn(),
+  requireOwnerOrAdminSettingsAccess: mockRequireOwnerOrAdminSettingsAccess,
   normalizeSubscriptionTier: (value: unknown) =>
     value === "premium" ? "premium" : "free",
   upsertUserSubscriptionTier: vi.fn(),
@@ -40,7 +49,7 @@ vi.mock("@/lib/server/access", () => ({
 }));
 
 vi.mock("@/lib/server/auth", () => ({
-  addMemberToHousehold: vi.fn(),
+  joinHouseholdWithInvite: mockJoinHouseholdWithInvite,
   requireHouseholdContext: mockRequireHouseholdContext,
   requireHouseholdRole: mockRequireHouseholdRole,
 }));
@@ -97,19 +106,21 @@ vi.mock("next/cache", () => ({
 
 import {
   cancelRecipeParseJobAction,
-  createRecipeEventAction,
-  createRecipeEventsAction,
-  removeUnusedProvisionalIngredientsAction,
+  disconnectAiConnectionAction,
+  joinHouseholdInviteAction,
   rerunRecipesAction,
   resumeRecipeParseJobAction,
   saveAiConnectionAction,
   toggleRecipeFlagAction,
 } from "@/lib/actions/operations";
+import { disconnectHouseholdAiConnection } from "@/lib/server/ai-provider";
+import { AuthorizationError } from "@/lib/server/errors";
 import { openDatabase } from "@/lib/server/database";
 import { resumeRecipeParseJob } from "@/lib/server/recipe-parse-jobs";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockRequireOwnerOrAdminSettingsAccess.mockImplementation(async () => ({ household: await mockRequireHouseholdContext() }));
   mockSendRecipeParseJobRequestedEvent.mockResolvedValue(undefined);
 });
 
@@ -154,47 +165,41 @@ describe("saveAiConnectionAction", () => {
     expect(mockTestHouseholdAiConnection).not.toHaveBeenCalled();
     expect(mockUpsertHouseholdAiConnection).not.toHaveBeenCalled();
   });
-});
 
-describe("removeUnusedProvisionalIngredientsAction", () => {
-  it("keeps a provisional ingredient used by a recipe alternative", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
-    const deleteFromCatalog = vi.fn();
-
+  function setUpPremiumOwner(storedProvider: string) {
+    mockGetCurrentUserAccess.mockResolvedValue({ subscriptionTier: "premium" });
+    mockRequireHouseholdRole.mockResolvedValue({ householdId: "household_123", role: "owner", clerkUserId: "user_123" });
+    mockGetAiModelCatalog.mockReturnValue({ openai: [{ id: "model" }], openrouter: [{ id: "model" }] });
+    mockGetStoredHouseholdAiKey.mockResolvedValue("stored-key");
     vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdCanonicalIngredients: {
-            findMany: vi.fn().mockResolvedValue([{ canonicalIngredientId: "ingredient_123" }]),
-            findFirst: vi.fn().mockResolvedValue(null),
-          },
-          householdRecipeIngredients: {
-            findFirst: vi.fn().mockResolvedValue(null),
-          },
-          householdRecipeIngredientAlternatives: {
-            findFirst: vi.fn().mockResolvedValue({ alternativeId: "alternative_123" }),
-          },
-          householdAlwaysHaveIngredients: {
-            findFirst: vi.fn().mockResolvedValue(null),
-          },
-        },
-        delete: deleteFromCatalog,
-      },
-      sqlite: {
-        close: vi.fn().mockResolvedValue(undefined),
-      },
+      db: { query: { householdAiConnections: { findFirst: vi.fn().mockResolvedValue({ provider: storedProvider }) } } },
+      sqlite: { close: vi.fn() },
     } as unknown as Awaited<ReturnType<typeof openDatabase>>);
+    const formData = new FormData();
+    formData.set("model", "model");
+    return formData;
+  }
 
-    await expect(removeUnusedProvisionalIngredientsAction()).resolves.toEqual({
-      status: "success",
-      message: "No unused provisional ingredients to remove.",
-    });
-    expect(deleteFromCatalog).not.toHaveBeenCalled();
+  it("never sends a stored key to a different provider", async () => {
+    const formData = setUpPremiumOwner("openai");
+    formData.set("provider", "openrouter");
+
+    const result = await saveAiConnectionAction({ status: "idle", message: "" }, formData);
+
+    expect(result).toEqual({ status: "error", message: "Enter an API key to connect this provider." });
+    expect(mockTestHouseholdAiConnection).not.toHaveBeenCalled();
+  });
+
+  it("keeps the saved connection when the new one fails its test", async () => {
+    const formData = setUpPremiumOwner("openai");
+    formData.set("provider", "openai");
+    mockTestHouseholdAiConnection.mockResolvedValue({ ok: false, status: "test_failed", error: "Bad key." });
+
+    const result = await saveAiConnectionAction({ status: "idle", message: "" }, formData);
+
+    expect(mockTestHouseholdAiConnection).toHaveBeenCalledWith({ provider: "openai", model: "model", apiKey: "stored-key" });
+    expect(result.status).toBe("error");
+    expect(mockUpsertHouseholdAiConnection).not.toHaveBeenCalled();
   });
 });
 
@@ -408,291 +413,45 @@ describe("cancelRecipeParseJobAction", () => {
   });
 });
 
-describe("createRecipeEventsAction", () => {
-  it("creates one event per unique valid date and returns the earliest reviewable event", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
+describe("disconnectAiConnectionAction", () => {
+  it("lets an owner on the free tier remove the key", async () => {
+    mockRequireHouseholdRole.mockResolvedValue({ householdId: "household_123", role: "owner", clerkUserId: "user_123" });
 
-    const recipeLookup = vi.fn().mockResolvedValue({
-      recipeId: "recipe_1",
-      pinId: "pin_1",
-    });
-    const insertValues: Array<Record<string, unknown>> = [];
-    const insertRun = vi.fn()
-      .mockResolvedValueOnce([{ eventId: "event_today" }])
-      .mockResolvedValueOnce([{ eventId: "event_future" }]);
-    const close = vi.fn().mockResolvedValue(undefined);
+    const result = await disconnectAiConnectionAction({ status: "idle", message: "" }, new FormData());
 
-    vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdRecipes: {
-            findFirst: recipeLookup,
-          },
-          householdRecipeEvents: {
-            findMany: vi.fn().mockResolvedValue([]),
-          },
-        },
-        insert: vi.fn().mockImplementation(() => ({
-          values: (value: Record<string, unknown>) => {
-            insertValues.push(value);
-            return {
-              returning: insertRun,
-            };
-          },
-        })),
-      },
-      sqlite: {
-        close,
-      },
-    } as unknown as Awaited<ReturnType<typeof openDatabase>>);
-
-    const formData = new FormData();
-    formData.set("recipeId", "recipe_1");
-    formData.set("dates", JSON.stringify(["2099-01-03", "2026-06-17", "2099-01-03"]));
-
-    const result = await createRecipeEventsAction(
-      { status: "idle", message: "" },
-      formData,
-    );
-
-    expect(result).toEqual({
-      status: "success",
-      message: "Recipe added to 2 days.",
-      data: {
-        firstEventId: "event_today",
-        firstEventDate: "2026-06-17",
-        dayCount: 2,
-      },
-    });
-    expect(recipeLookup).toHaveBeenCalled();
-    expect(insertValues.map((value) => value.date)).toEqual([
-      "2026-06-17",
-      "2099-01-03",
-    ]);
-    expect(close).toHaveBeenCalled();
-  });
-
-  it("skips auto-review metadata when every selected day is in the future", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
-
-    vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdRecipes: {
-            findFirst: vi.fn().mockResolvedValue({
-              recipeId: "recipe_1",
-              pinId: "pin_1",
-            }),
-          },
-          householdRecipeEvents: {
-            findMany: vi.fn().mockResolvedValue([]),
-          },
-        },
-        insert: vi.fn().mockImplementation(() => ({
-          values: () => ({
-            returning: vi.fn().mockResolvedValue([{ eventId: "event_future" }]),
-          }),
-        })),
-      },
-      sqlite: {
-        close: vi.fn().mockResolvedValue(undefined),
-      },
-    } as unknown as Awaited<ReturnType<typeof openDatabase>>);
-
-    const formData = new FormData();
-    formData.set("recipeId", "recipe_1");
-    formData.set("dates", JSON.stringify(["2099-01-03"]));
-
-    const result = await createRecipeEventsAction(
-      { status: "idle", message: "" },
-      formData,
-    );
-
-    expect(result).toEqual({
-      status: "success",
-      message: "Planned recipe added to the calendar.",
-      data: {
-        firstEventId: null,
-        firstEventDate: null,
-        dayCount: 1,
-      },
-    });
-  });
-
-  it("rejects invalid or empty date payloads", async () => {
-    const invalidFormData = new FormData();
-    invalidFormData.set("recipeId", "recipe_1");
-    invalidFormData.set("dates", "not-json");
-
-    await expect(
-      createRecipeEventsAction({ status: "idle", message: "" }, invalidFormData),
-    ).resolves.toEqual({
-      status: "error",
-      message: "Choose valid dates for this meal.",
-    });
-
-    const emptyFormData = new FormData();
-    emptyFormData.set("recipeId", "recipe_1");
-    emptyFormData.set("dates", JSON.stringify(["bad-date"]));
-
-    await expect(
-      createRecipeEventsAction({ status: "idle", message: "" }, emptyFormData),
-    ).resolves.toEqual({
-      status: "error",
-      message: "Choose at least one day.",
-    });
-  });
-
-  it("skips duplicate existing days and only creates missing ones", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
-
-    const insertValues: Array<Record<string, unknown>> = [];
-
-    vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdRecipes: {
-            findFirst: vi.fn().mockResolvedValue({
-              recipeId: "recipe_1",
-              pinId: "pin_1",
-            }),
-          },
-          householdRecipeEvents: {
-            findMany: vi.fn().mockResolvedValue([{ date: "2026-06-17" }]),
-          },
-        },
-        insert: vi.fn().mockImplementation(() => ({
-          values: (value: Record<string, unknown>) => {
-            insertValues.push(value);
-            return {
-              returning: vi.fn().mockResolvedValue([{ eventId: "event_new" }]),
-            };
-          },
-        })),
-      },
-      sqlite: {
-        close: vi.fn().mockResolvedValue(undefined),
-      },
-    } as unknown as Awaited<ReturnType<typeof openDatabase>>);
-
-    const formData = new FormData();
-    formData.set("recipeId", "recipe_1");
-    formData.set("dates", JSON.stringify(["2026-06-16", "2026-06-17"]));
-
-    const result = await createRecipeEventsAction(
-      { status: "idle", message: "" },
-      formData,
-    );
-
-    expect(result).toEqual({
-      status: "success",
-      message: "Meal added to history.",
-      data: {
-        firstEventId: "event_new",
-        firstEventDate: "2026-06-16",
-        dayCount: 1,
-      },
-    });
-    expect(insertValues.map((value) => value.date)).toEqual(["2026-06-16"]);
-  });
-
-  it("rejects a batch add when every selected day already has that recipe", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
-
-    vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdRecipes: {
-            findFirst: vi.fn().mockResolvedValue({
-              recipeId: "recipe_1",
-              pinId: "pin_1",
-            }),
-          },
-          householdRecipeEvents: {
-            findMany: vi.fn().mockResolvedValue([
-              { date: "2026-06-17" },
-              { date: "2026-06-18" },
-            ]),
-          },
-        },
-      },
-      sqlite: {
-        close: vi.fn().mockResolvedValue(undefined),
-      },
-    } as unknown as Awaited<ReturnType<typeof openDatabase>>);
-
-    const formData = new FormData();
-    formData.set("recipeId", "recipe_1");
-    formData.set("dates", JSON.stringify(["2026-06-17", "2026-06-18"]));
-
-    await expect(
-      createRecipeEventsAction({ status: "idle", message: "" }, formData),
-    ).resolves.toEqual({
-      status: "error",
-      message: "This recipe is already on all of those days.",
-    });
+    expect(result.status).toBe("success");
+    expect(disconnectHouseholdAiConnection).toHaveBeenCalledWith("household_123");
   });
 });
 
-describe("createRecipeEventAction", () => {
-  it("rejects a single-day duplicate", async () => {
-    mockRequireHouseholdContext.mockResolvedValue({
-      householdId: "household_123",
-      householdName: "Test kitchen",
-      role: "owner",
-      clerkUserId: "user_123",
-    });
-
-    vi.mocked(openDatabase).mockResolvedValue({
-      db: {
-        query: {
-          householdRecipes: {
-            findFirst: vi.fn().mockResolvedValue({
-              recipeId: "recipe_1",
-              pinId: "pin_1",
-            }),
-          },
-          householdRecipeEvents: {
-            findFirst: vi.fn().mockResolvedValue({
-              eventId: "event_existing",
-            }),
-          },
-        },
-      },
-      sqlite: {
-        close: vi.fn().mockResolvedValue(undefined),
-      },
-    } as unknown as Awaited<ReturnType<typeof openDatabase>>);
-
+describe("joinHouseholdInviteAction", () => {
+  it.each([
+    ["joined", "success"],
+    ["already_member", "success"],
+    ["invalid_invite", "error"],
+    ["sole_owner_blocked", "error"],
+  ])("maps %s to %s", async (status, expected) => {
+    mockAuth.mockResolvedValue({ userId: "user_123" });
+    mockJoinHouseholdWithInvite.mockResolvedValue({ status, message: "Message." });
     const formData = new FormData();
-    formData.set("recipeId", "recipe_1");
-    formData.set("date", "2026-06-17");
+    formData.set("inviteToken", "token");
 
-    await expect(
-      createRecipeEventAction({ status: "idle", message: "" }, formData),
-    ).resolves.toEqual({
-      status: "error",
-      message: "This recipe is already on that day.",
-    });
+    const result = await joinHouseholdInviteAction({ status: "idle", message: "" }, formData);
+
+    expect(result).toMatchObject({ status: expected, message: "Message." });
+    expect(mockJoinHouseholdWithInvite).toHaveBeenCalledWith({ inviteToken: "token", clerkUserId: "user_123" });
+  });
+});
+
+describe("owner-only actions", () => {
+  it("does not let a member start a bulk re-parse", async () => {
+    mockRequireOwnerOrAdminSettingsAccess.mockRejectedValue(new AuthorizationError());
+    const formData = new FormData();
+    formData.set("recipeIds", JSON.stringify(["recipe_1"]));
+
+    const result = await rerunRecipesAction({ status: "idle", message: "" }, formData);
+
+    expect(result.status).toBe("error");
+    expect(mockCreateRecipeParseJob).not.toHaveBeenCalled();
   });
 });

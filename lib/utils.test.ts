@@ -34,6 +34,11 @@ describe("formatRelativeTimeShort", () => {
     ).toBe("3d ago");
   });
 
+  it("describes future timestamps", () => {
+    expect(formatRelativeTimeShort("2026-06-11T12:00:30.000Z", now)).toBe("just now");
+    expect(formatRelativeTimeShort("2026-06-11T17:00:00.000Z", now)).toBe("in 5h");
+  });
+
   it("handles missing timestamps", () => {
     expect(formatRelativeTimeShort(null, now)).toBe("Unknown");
   });

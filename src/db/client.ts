@@ -9,7 +9,12 @@ import * as schema from "./schema";
 type BetterSqliteDatabase = ReturnType<typeof drizzle<typeof schema>>;
 type LibsqlDatabase = ReturnType<typeof drizzleLibsql<typeof schema>>;
 
-export type DatabaseClient = BetterSqliteDatabase | LibsqlDatabase;
+/**
+ * Typed as the production driver: TypeScript cannot resolve overloads such as
+ * `select({ ... })` on a union. Always await queries; the local driver's
+ * synchronous results are awaitable too.
+ */
+export type DatabaseClient = LibsqlDatabase;
 
 type DatabaseTransactionClient = Parameters<Parameters<DatabaseClient["transaction"]>[0]>[0];
 
@@ -36,14 +41,15 @@ export function createDatabase(sqlitePath?: string): DatabaseHandle {
     enableAsyncTransactions(db, sqlite);
 
     return {
-      db,
+      db: db as unknown as DatabaseClient,
       driver: "sqlite",
       sqlite: {
         async close() {
           sqlite.close();
         },
         async transaction<T>(work: (tx: DatabaseTransactionClient) => T) {
-          return db.transaction((tx) => work(tx as unknown as DatabaseTransactionClient));
+          return runExclusively(config.sqlitePath, async () =>
+            db.transaction((tx) => work(tx as unknown as DatabaseTransactionClient)));
         },
       },
       targetLabel: config.targetLabel,
@@ -112,4 +118,18 @@ function enableAsyncTransactions(db: BetterSqliteDatabase, sqlite: BetterSqlite3
       },
     );
   }) as unknown as BetterSqliteDatabase["transaction"];
+}
+
+const transactionQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * better-sqlite3 waits for locks synchronously. If two connections in this
+ * process overlap async transactions, the waiting one blocks the event loop
+ * that the other needs to finish, so run them one at a time per file.
+ */
+function runExclusively<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = transactionQueues.get(key) ?? Promise.resolve();
+  const current = previous.then(work, work);
+  transactionQueues.set(key, current.catch(() => undefined));
+  return current;
 }

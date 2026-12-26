@@ -58,7 +58,7 @@ export default async function PinterestSyncHistoryPage() {
 
 function SyncStatusBadge({ status }: { status: string }) {
   const running = status === "running";
-  const label = status === "success" ? "Succeeded" : status === "error" ? "Failed" : "Running";
+  const label = status === "success" ? "Succeeded" : status === "error" ? "Failed" : status === "cancelled" ? "Cancelled" : "Running";
 
   return <Badge variant={status === "success" ? "success" : status === "error" ? "destructive" : "secondary"}>{running ? <ActivityIndicator label="Pinterest sync running" className="mr-1.5" /> : null}{label}</Badge>;
 }

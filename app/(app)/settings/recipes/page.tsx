@@ -1,7 +1,7 @@
 import { RecipeOpsTable } from "@/components/recipe-ops-table";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
-import { getBoardSyncOptions, getRecipeOpsList, getRecipeParseJobSummaries } from "@/lib/server/queries";
+import { getRecipeOpsList, getRecipeParseJobSummaries, getStoredBoards } from "@/lib/server/queries";
 import { isAuthorizationError } from "@/lib/server/errors";
 import { notFound } from "next/navigation";
 
@@ -23,7 +23,7 @@ export default async function RecipeSettingsPage({
   const query = typeof params.q === "string" ? params.q : "";
   const [items, boards, jobs] = await Promise.all([
     getRecipeOpsList(query),
-    getBoardSyncOptions(),
+    getStoredBoards(),
     getRecipeParseJobSummaries(),
   ]);
   const boardLabelById = new Map(boards.map((board) => [board.boardId, board.name ?? board.boardId]));

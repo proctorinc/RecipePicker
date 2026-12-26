@@ -18,7 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { RecipeReviewView } from "@/types/view-models";
-import { formatDay, formatRatingValue, getTodayMonthString } from "@/lib/utils";
+import { formatDay, formatRatingValue } from "@/lib/utils";
 
 type RecipeReviewLauncherProps = {
   recipeId: string;
@@ -105,77 +105,78 @@ export function RecipeReviewLauncher({
                 </p>
               </div>
             </div>
-            {reviewCount > 0 ? (
-              <Dialog open={reviewsOpen} onOpenChange={setReviewsOpen}>
-                <DialogContent className="w-[min(92vw,48rem)] max-h-[85vh] overflow-y-auto">
-                  <DialogHeader>
-                    <DialogTitle className="pb-4">Reviews</DialogTitle>
-                  </DialogHeader>
-                  <div className="space-y-4">
-                    {reviews.map((review) => (
-                      <article
-                        key={review.reviewId}
-                        className="rounded-[24px] border border-border/60 bg-secondary/20 p-4"
-                      >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                          <div className="space-y-2">
-                            <div className="flex items-center gap-3">
-                              <StarRating value={review.ratingValue} />
-                              <span className="text-sm text-muted-foreground">
-                                {formatRatingValue(review.ratingValue)} / 5
-                              </span>
-                            </div>
-                            <p className="text-sm text-muted-foreground">
-                              {review.eatenOn
-                                ? `${formatDay(review.eatenOn)} by `
-                                : "No date included by "}
-                              {review.reviewerName} · Version{" "}
-                              {review.recipeVersionNumber}
-                            </p>
-                            {review.note ? (
-                              <p className="text-sm leading-6 text-foreground">
-                                {review.note}
-                              </p>
-                            ) : null}
-                            {review.imageUrl ? (
-                              // Review photos are trusted public Blob URLs.
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={review.imageUrl}
-                                alt={`Photo from ${review.reviewerName}'s review`}
-                                className="max-h-72 w-full rounded-[18px] object-cover"
-                              />
-                            ) : null}
-                          </div>
-                          {review.canEdit || review.canDelete ? (
-                            <div className="flex gap-2">
-                              {review.canEdit ? (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => setEditingReview(review)}
-                                >
-                                  Edit
-                                </Button>
-                              ) : null}
-                              {review.canDelete ? (
-                                <ReviewDeleteButton
-                                  reviewId={review.reviewId}
-                                />
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </DialogContent>
-              </Dialog>
-            ) : null}
           </CardHeader>
         </Card>
       )}
+
+      {!buttonOnly && reviewCount > 0 ? (
+        <Dialog open={reviewsOpen} onOpenChange={setReviewsOpen}>
+          <DialogContent className="w-[min(92vw,48rem)] max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle className="pb-4">Reviews</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              {reviews.map((review) => (
+                <article
+                  key={review.reviewId}
+                  className="rounded-[24px] border border-border/60 bg-secondary/20 p-4"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-3">
+                        <StarRating value={review.ratingValue} />
+                        <span className="text-sm text-muted-foreground">
+                          {formatRatingValue(review.ratingValue)} / 5
+                        </span>
+                      </div>
+                      <p className="text-sm text-muted-foreground">
+                        {review.eatenOn
+                          ? `${formatDay(review.eatenOn)} by `
+                          : "No date included by "}
+                        {review.reviewerName} · Version{" "}
+                        {review.recipeVersionNumber}
+                      </p>
+                      {review.note ? (
+                        <p className="text-sm leading-6 text-foreground">
+                          {review.note}
+                        </p>
+                      ) : null}
+                      {review.imageUrl ? (
+                        // Review photos are trusted public Blob URLs.
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={review.imageUrl}
+                          alt={`Photo from ${review.reviewerName}'s review`}
+                          className="max-h-72 w-full rounded-[18px] object-cover"
+                        />
+                      ) : null}
+                    </div>
+                    {review.canEdit || review.canDelete ? (
+                      <div className="flex gap-2">
+                        {review.canEdit ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setEditingReview(review)}
+                          >
+                            Edit
+                          </Button>
+                        ) : null}
+                        {review.canDelete ? (
+                          <ReviewDeleteButton
+                            reviewId={review.reviewId}
+                          />
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
       <Dialog open={rateFlowOpen} onOpenChange={setRateFlowOpen}>
         <DialogContent className="w-[min(92vw,32rem)]">
@@ -209,7 +210,7 @@ export function RecipeReviewLauncher({
               className="h-auto w-full whitespace-normal justify-start rounded-[24px] px-5 py-4 text-left"
             >
               <Link
-                href={`/history?month=${encodeURIComponent(getTodayMonthString())}&recipeId=${encodeURIComponent(recipeId)}&from=recipe`}
+                href={`/history?recipeId=${encodeURIComponent(recipeId)}&from=recipe`}
                 className="w-full"
               >
                 <span className="flex min-w-0 flex-col items-start">

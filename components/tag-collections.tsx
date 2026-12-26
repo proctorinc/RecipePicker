@@ -13,7 +13,7 @@ export function TagCollections({ collections }: { collections: RecipeTagCollecti
   }
 
   return <section className="grid grid-cols-2 gap-3">
-    {collections.map((collection) => <AppTransitionLink key={collection.tagId} href={`/tags/${collection.tagId}`} prefetch className="block" pendingClassName="opacity-85">
+    {collections.map((collection) => <AppTransitionLink key={collection.tagId} href={`/tags/${collection.tagId}`} className="block" pendingClassName="opacity-85">
       <Card className="group relative aspect-square overflow-hidden border-white/70 bg-secondary transition hover:-translate-y-0.5 hover:shadow-soft">
         <RecipePreview recipes={collection.previewRecipes} />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-black/25" />

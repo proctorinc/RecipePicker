@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useActionResult } from "@/components/use-action-result";
 import type { ActionState } from "@/lib/actions/types";
 
 type ModelOption = {
@@ -32,14 +33,15 @@ export function AiSettingsForm({
   modelCatalog,
   initialProvider,
   initialModel,
-  apiKeyPlaceholder,
+  storedKeyProvider,
 }: {
   action: (state: ActionState, formData: FormData) => Promise<ActionState>;
   providerOptions: ProviderOption[];
   modelCatalog: Record<string, ModelOption[]>;
   initialProvider: string;
   initialModel: string;
-  apiKeyPlaceholder: string;
+  /** The provider the saved key belongs to; any other provider needs its own key. */
+  storedKeyProvider: string | null;
 }) {
   const [state, formAction] = useActionState(action, initialActionState);
   const [provider, setProvider] = useState(initialProvider);
@@ -52,13 +54,18 @@ export function AiSettingsForm({
     return providerModels[0]?.id ?? "";
   });
 
-  useEffect(() => {
-    if (state.status === "success") {
-      toast.success(state.message);
-    } else if (state.status === "error") {
-      toast.error(state.message);
+  const [apiKey, setApiKey] = useState("");
+  const canKeepStoredKey = provider === storedKeyProvider;
+  const providerLabel =
+    providerOptions.find((option) => option.value === provider)?.label ?? "provider";
+
+  useActionResult(state, (result) => {
+    if (result.status === "success") {
+      toast.success(result.message);
+    } else {
+      toast.error(result.message);
     }
-  }, [state]);
+  });
 
   useEffect(() => {
     if (!providerModels.some((option) => option.id === model)) {
@@ -73,7 +80,10 @@ export function AiSettingsForm({
           <select
             name="provider"
             value={provider}
-            onChange={(event) => setProvider(event.target.value)}
+            onChange={(event) => {
+              setProvider(event.target.value);
+              setApiKey("");
+            }}
             className="flex h-12 w-full rounded-full border border-border bg-background/90 px-5 py-3 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
           >
             {providerOptions.map((option) => (
@@ -110,9 +120,22 @@ export function AiSettingsForm({
           name="apiKey"
           type="password"
           autoComplete="off"
-          placeholder={apiKeyPlaceholder}
+          value={apiKey}
+          onChange={(event) => setApiKey(event.target.value)}
+          required={!canKeepStoredKey}
+          placeholder={
+            canKeepStoredKey
+              ? "Leave blank to keep the current API key"
+              : `Paste your ${providerLabel} API key`
+          }
         />
       </Field>
+      {storedKeyProvider && !canKeepStoredKey ? (
+        <p className="text-sm text-muted-foreground">
+          The saved key belongs to a different provider. Enter a new key for{" "}
+          {providerLabel}; it replaces the saved one.
+        </p>
+      ) : null}
 
       <div className="flex justify-end">
         <SubmitButton>Save and test connection</SubmitButton>

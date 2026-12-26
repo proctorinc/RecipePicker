@@ -6,6 +6,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { LocalDateTime } from "@/components/local-date-time";
 import { KitchenSettingsForm } from "@/components/kitchen-settings-form";
 import { KitchenInviteButton } from "@/components/kitchen-invite-button";
 import { PendingInviteCook } from "@/components/pending-invite-cook";
@@ -21,7 +22,6 @@ import { getHouseholdInviteUrl } from "@/lib/household-invite-url";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
 import { isAuthorizationError } from "@/lib/server/errors";
 import { getHouseholdMembersView, getLatestInvite } from "@/lib/server/queries";
-import { formatDate } from "@/lib/utils";
 import { notFound } from "next/navigation";
 
 export const dynamic = "force-dynamic";
@@ -94,7 +94,7 @@ export default async function MembersPage() {
                   </Badge>
                 </div>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Joined {formatDate(member.joinedAt)}
+                  Joined <LocalDateTime value={member.joinedAt} />
                 </p>
               </div>
             ))}
@@ -132,7 +132,7 @@ export default async function MembersPage() {
                         {member.role === "owner" ? "Owner" : "Cook"}
                       </Badge>
                     </TableCell>
-                    <TableCell>{formatDate(member.joinedAt)}</TableCell>
+                    <TableCell><LocalDateTime value={member.joinedAt} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
