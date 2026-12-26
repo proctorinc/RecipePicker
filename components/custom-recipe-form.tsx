@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ImagePlus, Loader2, WandSparkles } from "lucide-react";
 import { toast } from "sonner";
 
-import { useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
 import { createCustomRecipeAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 import { Button } from "@/components/ui/button";
@@ -95,7 +95,7 @@ export function CustomRecipeForm({ boards, canPublish }: { boards: Board[]; canP
     setFile(prepared);
   }
 
-  // React clears the file input after every submit, so the image is sent from state.
+  // The file input is cleared once a photo is prepared, so the image is sent from state.
   function submit(formData: FormData) {
     if (file) formData.set("image", file);
     formAction(formData);
@@ -152,7 +152,7 @@ export function CustomRecipeForm({ boards, canPublish }: { boards: Board[]; canP
       </TabsContent>
       <TabsContent value="manual"><p className="text-sm text-muted-foreground">Add the recipe details below, then choose its Pinterest board.</p></TabsContent>
 
-      <form action={submit} className="mt-6 space-y-6">
+      <form onSubmit={submitWithoutReset(submit)} className="mt-6 space-y-6">
         <Card className="bg-white/85"><CardHeader><CardTitle>Recipe details</CardTitle></CardHeader><CardContent className="grid gap-4">
           <Input aria-label="Recipe title" name="title" value={draft.title} onChange={(event) => update("title", event.target.value)} placeholder="Recipe title" required />
           <Textarea aria-label="Description" name="description" value={draft.description} onChange={(event) => update("description", event.target.value)} placeholder="A short description (optional)" />

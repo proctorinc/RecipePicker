@@ -18,8 +18,10 @@ import {
   cacheFeedPage,
   cacheFeedScrollPosition,
   getFeedCacheKey,
+  markFeedLeft,
   persistFeed,
   restoreFeed,
+  takeHistoryVisit,
 } from "@/lib/feed-cache";
 import { fetchFeedPage, refreshFeedCards } from "@/lib/feed-client";
 import {
@@ -32,7 +34,6 @@ import {
 import type { FeedPinsPage } from "@/types/view-models";
 
 const SEARCH_DEBOUNCE_MS = 350;
-const NEAR_TOP_PX = 200;
 
 type FeedView = { query: string; filters: FeedFiltersValue; page: FeedPinsPage };
 
@@ -114,12 +115,12 @@ export function HomeFeedShell({
     if (appliedPageRef.current === initialPage) return;
     const isFirstPage = appliedPageRef.current === null;
     appliedPageRef.current = initialPage;
+    const isHistoryVisit = takeHistoryVisit();
     const serverView = { query: initialQuery.trim(), filters: initialFilters, page: initialPage };
     const serverKey = getFeedCacheKey({ householdId, tagId, ...serverView });
 
     if (!isFirstPage) {
-      const isBusy = requestRef.current !== null || debounceRef.current !== null;
-      if (serverKey === cacheKey && (isBusy || window.scrollY > NEAR_TOP_PX)) {
+      if (serverKey === cacheKey) {
         setView((current) => ({ ...current, page: refreshFeedCards(current.page, initialPage) }));
       } else {
         showView(serverView);
@@ -133,10 +134,11 @@ export function HomeFeedShell({
     const query = params.get("q")?.trim() ?? "";
     const filters = readFeedFilters(Object.fromEntries(params));
     const urlKey = getFeedCacheKey({ householdId, tagId, query, filters });
-    const restored = restoreFeed(urlKey, initialPage.generatedAt);
+    const restored = restoreFeed(urlKey, isHistoryVisit);
     if (restored) {
       pendingScrollRef.current = restored.scrollY;
-      showView({ query, filters, page: restored.page });
+      const page = urlKey === serverKey ? refreshFeedCards(restored.page, initialPage) : restored.page;
+      showView({ query, filters, page });
     } else if (urlKey !== serverKey) {
       setInputValue(query);
       setActiveFilters(filters);
@@ -176,6 +178,7 @@ export function HomeFeedShell({
     return () => {
       window.removeEventListener("scroll", saveScrollPosition);
       window.removeEventListener("pagehide", saveForDocumentBack);
+      markFeedLeft(cacheKey);
     };
   }, [cacheKey]);
 

@@ -33,12 +33,8 @@ export function AppTransitionLink({
       // Every page is dynamic, so a full prefetch would render it on the server
       // for each visible link. Automatic prefetching stops at the loading state.
       prefetch={prefetch === false ? false : null}
-      aria-disabled={isDisabled || (disableWhilePending && isPending) ? true : undefined}
-      className={cn(
-        className,
-        isPending && disableWhilePending && "pointer-events-none",
-        isPending && pendingClassName,
-      )}
+      aria-disabled={isDisabled || undefined}
+      className={cn(className, isPending && pendingClassName)}
       onClick={(event) => {
         if (isDisabled) {
           event.preventDefault();
@@ -58,12 +54,8 @@ export function AppTransitionLink({
           return;
         }
 
-        if (isPending && disableWhilePending) {
-          event.preventDefault();
-          return;
-        }
-
-        startNavigation(hrefString);
+        const isNewNavigation = startNavigation(hrefString);
+        if (!isNewNavigation && disableWhilePending) event.preventDefault();
       }}
     />
   );

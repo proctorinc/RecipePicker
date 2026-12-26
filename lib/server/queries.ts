@@ -409,7 +409,7 @@ export const getPublicRecipeDetail = cache(async function getPublicRecipeDetail(
 
     let content = selected ? parseRecipeSnapshot(selected.snapshotJson) : null;
     let previewImageUrl: string | null = null;
-    if (!content || isEmptyRecipeContent(content)) {
+    if (!content || (isEmptyRecipeContent(content) && latestVersion === 1)) {
       const row = await db.query.householdRecipes.findFirst({
         where: (table, { eq }) => eq(table.recipeId, recipeId),
         with: { pin: { columns: PIN_CONTENT_COLUMNS }, recipeInstructions: RECIPE_CONTENT_RELATION },
@@ -3178,7 +3178,7 @@ function isEmptyRecipeContent(content: Pick<RecipeContent, "ingredients" | "step
 /**
  * Recipes without saved versions are implicitly version 1. Opening a recipe
  * before it was parsed used to save an empty version 1, so that row also
- * shows the live content once there is some.
+ * shows the live content, unless a later version means the content was edited since.
  */
 function withLiveContent(
   row: RecipeContentRow,
@@ -3192,11 +3192,10 @@ function withLiveContent(
   if (versions.length === 0) {
     return [{ ...live, recipeVersionId: null, versionNumber: 1, note: "Original recipe", createdAt: row.createdAt }];
   }
-  if (isEmptyRecipeContent(content)) return versions;
-  return versions.map((version) => {
-    const snapshot = version.versionNumber === 1 ? parseRecipeSnapshot(version.snapshotJson) : null;
-    return snapshot && isEmptyRecipeContent(snapshot) ? { ...version, ...live } : version;
-  });
+  const [version] = versions;
+  if (versions.length > 1 || version.versionNumber !== 1 || isEmptyRecipeContent(content)) return versions;
+  const snapshot = parseRecipeSnapshot(version.snapshotJson);
+  return snapshot && isEmptyRecipeContent(snapshot) ? [{ ...version, ...live }] : versions;
 }
 
 /**

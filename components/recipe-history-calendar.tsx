@@ -46,6 +46,7 @@ import {
   formatRatingValue,
 } from "@/lib/utils";
 import type {
+  FeedPinsPage,
   RecipeHistoryDayView,
   RecipeHistoryEventView,
   RecipeHistoryPageView,
@@ -80,6 +81,11 @@ export function RecipeHistoryCalendar({
     useState<RecipeHistoryEventView | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const deferredSearchValue = useDeferredValue(searchValue);
+  const [fallbackResult, setFallbackResult] = useState<{
+    query: string;
+    recipeIds: string[];
+    failed: boolean;
+  } | null>(null);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [cartSelectionMode, setCartSelectionMode] = useState(initialCartSelection);
   const [cartRangeStart, setCartRangeStart] = useState<string | null>(null);
@@ -121,7 +127,7 @@ export function RecipeHistoryCalendar({
     setDayDialogDate(null);
   }, [isSelectionMode]);
 
-  const visibleRecipeOptions = useMemo(() => {
+  const titleMatches = useMemo(() => {
     const terms = deferredSearchValue.trim().toLocaleLowerCase().split(/\s+/);
     return history.recipeOptions
       .filter((recipe) => {
@@ -130,6 +136,49 @@ export function RecipeHistoryCalendar({
       })
       .slice(0, 12);
   }, [deferredSearchValue, history.recipeOptions]);
+
+  const trimmedSearch = deferredSearchValue.trim();
+  const fallbackQuery = titleMatches.length === 0 && trimmedSearch.length >= 3 ? trimmedSearch : "";
+
+  useEffect(() => {
+    if (!fallbackQuery) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/feed?q=${encodeURIComponent(fallbackQuery)}&pageSize=12`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Search failed.");
+        const page = (await response.json()) as FeedPinsPage;
+        if (controller.signal.aborted) return;
+        setFallbackResult({
+          query: fallbackQuery,
+          recipeIds: [...new Set(page.items.map((item) => item.recipeId))],
+          failed: false,
+        });
+      } catch {
+        if (!controller.signal.aborted) {
+          setFallbackResult({ query: fallbackQuery, recipeIds: [], failed: true });
+        }
+      }
+    }, 400);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [fallbackQuery]);
+
+  const currentFallback = fallbackQuery && fallbackResult?.query === fallbackQuery ? fallbackResult : null;
+  const visibleRecipeOptions = useMemo(() => {
+    if (!currentFallback) return titleMatches;
+    const optionsById = new Map(history.recipeOptions.map((option) => [option.recipeId, option]));
+    return currentFallback.recipeIds.flatMap((recipeId) => optionsById.get(recipeId) ?? []);
+  }, [currentFallback, history.recipeOptions, titleMatches]);
+  const emptySearchMessage = fallbackQuery && !currentFallback
+    ? "Searching…"
+    : currentFallback?.failed
+      ? "Search isn't working right now. Try again in a moment."
+      : "No recipes matched that search.";
 
   function openDay(day: RecipeHistoryDayView) {
     if (cartSelectionMode) {
@@ -794,7 +843,7 @@ export function RecipeHistoryCalendar({
                 </div>
               ) : (
                 <div className="rounded-[24px] border border-dashed border-border/70 px-6 py-10 text-center text-sm text-muted-foreground">
-                  No recipes matched that search.
+                  {emptySearchMessage}
                 </div>
               )}
             </div>

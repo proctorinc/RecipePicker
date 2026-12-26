@@ -4,7 +4,7 @@ import { useActionState, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
-import { useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
 import { updateKitchenTimeZoneAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -12,7 +12,7 @@ import type { ActionState } from "@/lib/actions/types";
 const initialState: ActionState = { status: "idle", message: "" };
 
 export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }) {
-  const [state, action] = useActionState(updateKitchenTimeZoneAction, initialState);
+  const [state, action, pending] = useActionState(updateKitchenTimeZoneAction, initialState);
   const [selectedTimeZone, setSelectedTimeZone] = useState(timeZone);
   const router = useRouter();
 
@@ -39,7 +39,7 @@ export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }
       <p className="mt-1 text-sm text-muted-foreground">
         Nightly Pinterest syncs start shortly after midnight in this time zone.
       </p>
-      <form action={action} className="mt-3 flex w-full max-w-sm items-end gap-2">
+      <form onSubmit={submitWithoutReset(action)} className="mt-3 flex w-full max-w-sm items-end gap-2">
         <label className="flex min-w-0 flex-1 text-sm font-medium">
           <span className="sr-only">Pinterest sync time zone</span>
           <select
@@ -53,7 +53,7 @@ export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }
             ))}
           </select>
         </label>
-        <Button type="submit" size="sm">Save time zone</Button>
+        <Button type="submit" size="sm" disabled={pending}>Save time zone</Button>
       </form>
     </div>
   );

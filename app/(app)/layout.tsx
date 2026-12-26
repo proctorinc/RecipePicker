@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { AppShell } from "@/components/app-shell";
+import { KitchenTimeZoneDetector } from "@/components/kitchen-time-zone-detector";
 import { PinterestSyncIndicator } from "@/components/pinterest-sync-indicator";
 import { getCurrentUserAccess } from "@/lib/server/access";
 import { requireHouseholdContext } from "@/lib/server/auth";
@@ -33,6 +34,9 @@ export default async function AuthenticatedAppLayout({
       mobileProfileLinksToSettings
       topContent={<PinterestSyncIndicator initialRun={activePinterestSync ?? null} />}
     >
+      {household.role === "owner" && household.householdTimeZone === "UTC" ? (
+        <KitchenTimeZoneDetector householdId={household.householdId} />
+      ) : null}
       {children}
     </AppShell>
   );

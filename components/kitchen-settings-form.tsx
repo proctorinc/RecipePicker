@@ -6,6 +6,7 @@ import {
   useState,
   useTransition,
 } from "react";
+import { unstable_rethrow } from "next/navigation";
 import { Camera, Loader2, Pencil, Soup } from "lucide-react";
 import { toast } from "sonner";
 
@@ -13,19 +14,19 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
 import {
   updateKitchenNameAction,
   uploadKitchenLogoAction,
 } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 import { downscaleImageFile } from "@/lib/client-image";
+import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES } from "@/lib/upload-limits";
 
 const initialState: ActionState = { status: "idle", message: "" };
 
@@ -56,13 +57,23 @@ export function KitchenSettingsForm({
   function uploadLogo(file: File | null) {
     if (!file) return;
     startUpload(async () => {
-      const formData = new FormData();
-      formData.set("logo", await downscaleImageFile(file));
-      const result = await uploadKitchenLogoAction(formData);
-      if (result.status === "success") {
-        toast.success(result.message);
-      } else {
-        toast.error(result.message);
+      try {
+        const prepared = await downscaleImageFile(file);
+        if (prepared.size > MAX_UPLOAD_BYTES || !ALLOWED_UPLOAD_IMAGE_TYPES.includes(prepared.type)) {
+          toast.error("That image can't be used. Choose a smaller JPG, PNG, or WebP.");
+          return;
+        }
+        const formData = new FormData();
+        formData.set("logo", prepared);
+        const result = await uploadKitchenLogoAction(formData);
+        if (result.status === "success") {
+          toast.success(result.message);
+        } else {
+          toast.error(result.message);
+        }
+      } catch (error) {
+        unstable_rethrow(error);
+        toast.error("Couldn't upload the logo. Check your connection and try again.");
       }
     });
   }
@@ -122,7 +133,7 @@ export function KitchenSettingsForm({
           <DialogHeader>
             <DialogTitle>Edit kitchen name</DialogTitle>
           </DialogHeader>
-          <form action={nameAction} className="mt-6 space-y-4">
+          <form onSubmit={submitWithoutReset(nameAction)} className="mt-6 space-y-4">
             <div>
               <label
                 htmlFor="kitchen-name"

@@ -1057,16 +1057,23 @@ async function queuePinterestSyncRecipeParseJob(db: Db, job: SyncJob) {
     .run();
 }
 
-/** Recipes this run created, plus those left behind by earlier runs that never reached the handoff. */
+/**
+ * Recipes this run created, plus those left behind by earlier runs that were
+ * meant to parse but failed, were cancelled, or could not hand their recipes over.
+ */
 async function findUnparsedSyncedRecipeIds(db: Db, job: SyncJob) {
   const earlierStatuses = job.trigger === "auto_new_pins" ? ["error", "cancelled"] : ["error", "cancelled", "success"];
   const cutoff = new Date(Date.now() - UNPARSED_RECIPE_LOOKBACK_MS).toISOString();
-  const runs = await db.select({ syncRunId: pinterestSyncRuns.syncRunId }).from(pinterestSyncRuns).where(and(
-    eq(pinterestSyncRuns.householdId, job.householdId),
-    inArray(pinterestSyncRuns.status, earlierStatuses),
-    gte(pinterestSyncRuns.startedAt, cutoff),
-    or(ne(pinterestSyncRuns.status, "success"), sql`${pinterestSyncRuns.createdRecipeCount} > 0`),
-  ));
+  const runs = await db.select({ syncRunId: pinterestSyncRuns.syncRunId }).from(pinterestSyncRuns)
+    .innerJoin(pinterestSyncJobs, eq(pinterestSyncJobs.syncRunId, pinterestSyncRuns.syncRunId))
+    .where(and(
+      eq(pinterestSyncRuns.householdId, job.householdId),
+      inArray(pinterestSyncRuns.status, earlierStatuses),
+      gte(pinterestSyncRuns.startedAt, cutoff),
+      eq(pinterestSyncJobs.parseNewRecipes, true),
+      isNull(pinterestSyncJobs.recipeParseJobQueuedAt),
+      or(ne(pinterestSyncRuns.status, "success"), sql`${pinterestSyncRuns.createdRecipeCount} > 0`),
+    ));
   const runIds = [...new Set([job.syncRunId, ...runs.map((run) => run.syncRunId)])];
   const recipeIds = new Set<string>();
   for (const ids of chunk(runIds, WRITE_BATCH_SIZE)) {

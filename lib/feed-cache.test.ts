@@ -3,17 +3,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultFeedFilters } from "@/lib/feed-filters";
 import type { FeedPinsPage } from "@/types/view-models";
 
+const MINUTE = 60_000;
 const page: FeedPinsPage = { items: [], nextCursor: null, hasMore: false, generatedAt: 1_000 };
 const feed = { householdId: "household_1", query: "pasta", filters: defaultFeedFilters };
-let navigationType: string;
+let location: { href: string };
+let documentVisit: { type: string; name: string };
+let goBackTo: (href: string) => void;
 
 describe("feed cache", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    navigationType = "navigate";
+    location = { href: "https://app.test/?q=pasta" };
+    documentVisit = { type: "navigate", name: location.href };
     const values = new Map<string, string>();
+    const popListeners: Array<() => void> = [];
+    goBackTo = (href) => {
+      location.href = href;
+      popListeners.forEach((listener) => listener());
+    };
     vi.stubGlobal("window", {
-      performance: { getEntriesByType: () => [{ type: navigationType }] },
+      location,
+      addEventListener: (_type: string, listener: () => void) => popListeners.push(listener),
+      performance: { getEntriesByType: () => [documentVisit] },
       sessionStorage: {
         getItem: (key: string) => values.get(key) ?? null,
         setItem: (key: string, value: string) => values.set(key, value),
@@ -28,39 +39,58 @@ describe("feed cache", () => {
     vi.resetModules();
   });
 
-  it("restores the page and scroll position unless the server has newer data", async () => {
+  it("recognizes one visit per Back or Forward, at the address it went to", async () => {
+    const cache = await import("@/lib/feed-cache");
+    expect(cache.takeHistoryVisit()).toBe(false);
+
+    goBackTo("https://app.test/?q=pasta");
+    expect(cache.takeHistoryVisit()).toBe(true);
+    expect(cache.takeHistoryVisit()).toBe(false);
+
+    goBackTo("https://app.test/recipe/1");
+    location.href = "https://app.test/";
+    expect(cache.takeHistoryVisit()).toBe(false);
+  });
+
+  it("restores the page and scroll position on Back but starts fresh on a new visit", async () => {
     const cache = await import("@/lib/feed-cache");
     const key = cache.getFeedCacheKey(feed);
     cache.cacheFeedPage(key, page);
     cache.cacheFeedScrollPosition(key, 640);
 
-    expect(cache.restoreFeed(key, 1_000)).toEqual({ page, scrollY: 640 });
-    expect(cache.restoreFeed(key, 1_001)).toBeNull();
+    expect(cache.restoreFeed(key, true)).toEqual({ page, scrollY: 640 });
+    expect(cache.restoreFeed(key, false)).toBeNull();
+    expect(cache.restoreFeed(cache.getFeedCacheKey({ ...feed, householdId: "household_2" }), true)).toBeNull();
   });
 
-  it("expires entries and keeps kitchens apart", async () => {
+  it("expires five minutes after the reader leaves, however long they stayed", async () => {
     const cache = await import("@/lib/feed-cache");
     const key = cache.getFeedCacheKey(feed);
     cache.cacheFeedPage(key, page);
+    vi.advanceTimersByTime(30 * MINUTE);
+    cache.markFeedLeft(key);
 
-    expect(cache.restoreFeed(cache.getFeedCacheKey({ ...feed, householdId: "household_2" }), 0)).toBeNull();
-    vi.advanceTimersByTime(5 * 60 * 1000);
-    expect(cache.restoreFeed(key, 0)).toBeNull();
+    vi.advanceTimersByTime(4 * MINUTE);
+    expect(cache.restoreFeed(key, true)).not.toBeNull();
+    vi.advanceTimersByTime(MINUTE);
+    expect(cache.restoreFeed(key, true)).toBeNull();
   });
 
   it.each([
-    ["back_forward", { page, scrollY: 640 }],
-    ["reload", null],
-  ])("after a document %s returns %j", async (type, expected) => {
+    ["Back", "back_forward", "https://app.test/?q=pasta", { page, scrollY: 640 }],
+    ["a reload", "reload", "https://app.test/?q=pasta", null],
+    ["Back to another page, then a link", "back_forward", "https://app.test/recipe/1", null],
+  ])("handles a new document opened by %s", async (_name, type, name, expected) => {
     const cache = await import("@/lib/feed-cache");
     const key = cache.getFeedCacheKey(feed);
     cache.cacheFeedPage(key, page);
     cache.cacheFeedScrollPosition(key, 640);
+    vi.advanceTimersByTime(30 * MINUTE);
     cache.persistFeed(key);
 
     vi.resetModules();
-    navigationType = type;
+    documentVisit = { type, name };
     const reloadedCache = await import("@/lib/feed-cache");
-    expect(reloadedCache.restoreFeed(key, 2_000)).toEqual(expected);
+    expect(reloadedCache.restoreFeed(key, false)).toEqual(expected);
   });
 });

@@ -40,6 +40,7 @@ import {
   createRecipeEventsAction,
   createRecipeReviewAction,
   deleteRecipeEventAction,
+  detectKitchenTimeZoneAction,
   mergeCanonicalIngredientsAction,
   removeUnusedProvisionalIngredientsAction,
   reorderShoppingCartItemsAction,
@@ -176,6 +177,26 @@ describe("saveRecipeMetadataAction", () => {
     const { versions } = await getContent();
 
     expect(versions.map((version) => [version.versionNumber, JSON.parse(version.snapshotJson).title])).toEqual([[1, "Omelette"], [2, "New title"]]);
+  });
+
+  it.each([
+    ["metadata", () => saveRecipeMetadataAction(idle, form({ ...base, versionMode: "new", ingredientsJson: "[]", stepsJson: JSON.stringify([{ id: "s-1", section: null, text: "Beat." }]) }))],
+    ["content", () => saveRecipeContentAction(idle, form({ recipeId: "recipe", versionMode: "new", stepsJson: JSON.stringify([{ id: "s-1", section: null, text: "Beat." }]) }))],
+  ])("fills an empty version 1 with the pre-edit recipe before adding version 2 (%s)", async (_name, save) => {
+    await withDb(async (db) => { await db.insert(householdRecipeVersions).values({ householdId: "home", recipeId: "recipe", versionNumber: 1, note: "Original recipe", ingredientsJson: "[]", stepsJson: "[]", snapshotJson: JSON.stringify({ title: "Omelette", ingredients: [], steps: [] }), createdAt: now }).run(); });
+    expect((await save()).status).toBe("success");
+    const { versions } = await getContent();
+
+    expect(versions.map((version) => [version.versionNumber, JSON.parse(version.snapshotJson).steps[0].text])).toEqual([[1, "Whisk."], [2, "Beat."]]);
+    expect(JSON.parse(versions[0]!.ingredientsJson)).toEqual(["2 eggs", "1 tablespoon butter"]);
+  });
+
+  it("does not rewrite a version 1 that has content", async () => {
+    const snapshotJson = JSON.stringify({ title: "First", ingredients: [], steps: [{ id: "s-1", section: null, text: "Stir." }] });
+    await withDb(async (db) => { await db.insert(householdRecipeVersions).values({ householdId: "home", recipeId: "recipe", versionNumber: 1, ingredientsJson: "[]", stepsJson: "[]", snapshotJson, createdAt: now }).run(); });
+    await saveRecipeMetadataAction(idle, form({ ...base, versionMode: "new", ingredientsJson, stepsJson }));
+
+    expect((await getContent()).versions[0]!.snapshotJson).toBe(snapshotJson);
   });
 
   it("keeps a unit-less amount when the ingredient is renamed", async () => {
@@ -344,5 +365,35 @@ describe("shopping cart and tags", () => {
     await saveRecipeTagsAction(idle, form({ recipeId: "recipe", tagsJson: JSON.stringify(["Quick", "Brunch"]) }));
     const names = await withDb(async (db) => (await db.query.recipeTagMemberships.findMany({ with: { tag: true } })).map((row) => row.tag.name).sort());
     expect(names).toEqual(["Brunch", "Quick"]);
+  });
+});
+
+describe("kitchen time zone detection", () => {
+  const readTimeZone = async () => {
+    const { db, sqlite } = await openDatabase();
+    try {
+      return (await db.query.households.findFirst({ where: eq(households.householdId, "home") }))?.timeZone;
+    } finally {
+      await sqlite.close();
+    }
+  };
+
+  it("replaces only the untouched default, and only with a valid zone", async () => {
+    const original = context.householdTimeZone;
+    try {
+      const before = await readTimeZone();
+      expect(await detectKitchenTimeZoneAction("America/Denver")).toEqual({ updated: false });
+      expect(await readTimeZone()).toBe(before);
+
+      context.householdTimeZone = "UTC";
+      expect(await detectKitchenTimeZoneAction("Not/AZone")).toEqual({ updated: false });
+      const { db, sqlite } = await openDatabase();
+      await db.update(households).set({ timeZone: "UTC" }).where(eq(households.householdId, "home"));
+      await sqlite.close();
+      expect(await detectKitchenTimeZoneAction("America/Denver")).toEqual({ updated: true });
+      expect(await readTimeZone()).toBe("America/Denver");
+    } finally {
+      context.householdTimeZone = original;
+    }
   });
 });

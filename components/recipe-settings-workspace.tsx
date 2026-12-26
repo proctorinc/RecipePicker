@@ -16,7 +16,7 @@ import { formatIngredientUnit } from "@/lib/ingredient-units";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { RecipeExtractionFeedbackCategory, RecipeOpsDetail } from "@/types/view-models";
 import { LocalDateTime } from "@/components/local-date-time";
-import { useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -401,7 +401,7 @@ function RunFeedbackForm({
 }) {
   const [category, setCategory] = useState<RecipeExtractionFeedbackCategory>("missing_steps");
   const [note, setNote] = useState("");
-  const [state, formAction] = useActionState(saveExtractionFeedbackAction, initialActionState);
+  const [state, formAction, pending] = useActionState(saveExtractionFeedbackAction, initialActionState);
 
   useActionResult(state, (result) => {
     if (result.status === "success") {
@@ -413,7 +413,7 @@ function RunFeedbackForm({
   });
 
   return (
-    <form action={formAction} className="space-y-4 rounded-[24px] border border-border/60 bg-secondary/10 p-4">
+    <form onSubmit={submitWithoutReset(formAction)} className="space-y-4 rounded-[24px] border border-border/60 bg-secondary/10 p-4">
       <input type="hidden" name="recipeId" value={recipeId} />
       <input type="hidden" name="extractionId" value={extractionId ?? ""} />
       <div className="flex items-center gap-2">
@@ -447,7 +447,7 @@ function RunFeedbackForm({
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
-      <FormSubmitButton>Save run feedback</FormSubmitButton>
+      <Button type="submit" disabled={pending}>{pending ? "Saving..." : "Save run feedback"}</Button>
     </form>
   );
 }

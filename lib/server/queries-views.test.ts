@@ -90,6 +90,17 @@ describe("recipe versions", () => {
     expect(await getPublicRecipeDetail("soup")).toMatchObject({ ingredients: [{ originalText: "1 onion" }], steps: [{ text: "Simmer" }] });
   });
 
+  it("leaves an empty version 1 empty once a later version exists", async () => {
+    await addRecipe(kitchen.db, "soup", { ingredients: ["2 onions"], steps: ["Simmer"] });
+    await addVersion("soup", 1, { title: "soup", ingredients: [] });
+    await addVersion("soup", 2, { title: "soup", ingredients: ["2 onions"] });
+
+    const detail = await getRecipeDetail("soup");
+    expect(detail?.versions.find((version) => version.versionNumber === 1)).toMatchObject({ ingredients: [] });
+    expect(await getPublicRecipeDetail("soup", 1)).toMatchObject({ ingredients: [], steps: [] });
+    expect(await getPublicRecipeDetail("soup", 2)).toMatchObject({ ingredients: [{ originalText: "2 onions" }] });
+  });
+
   it("serves the requested public version without review state", async () => {
     await addRecipe(kitchen.db, "soup", { ingredients: ["2 onions"] });
     await addVersion("soup", 1, { title: "First", ingredients: ["1 onion"] });

@@ -12,13 +12,15 @@ import {
 } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
+import { isRepeatNavigation, type PendingNavigation } from "@/lib/route-transition";
 import { cn } from "@/lib/utils";
 
 type AppRouteTransitionContextValue = {
   isNavigating: boolean;
   pendingHref: string | null;
   shouldShowIndicator: boolean;
-  startNavigation: (href: string) => void;
+  /** Returns false for a repeat click that should be ignored. */
+  startNavigation: (href: string) => boolean;
   clearNavigation: () => void;
 };
 
@@ -26,13 +28,13 @@ const AppRouteTransitionContext =
   createContext<AppRouteTransitionContextValue | null>(null);
 
 const INDICATOR_DELAY_MS = 120;
-/** Releases the link if a navigation fails or redirects back to the same page. */
+/** Hides the progress bar if a navigation fails or redirects back to the same page. */
 const NAVIGATION_TIMEOUT_MS = 10_000;
 const FALLBACK_CONTEXT: AppRouteTransitionContextValue = {
   isNavigating: false,
   pendingHref: null,
   shouldShowIndicator: false,
-  startNavigation() {},
+  startNavigation: () => true,
   clearNavigation() {},
 };
 
@@ -46,11 +48,13 @@ export function AppRouteTransitionProvider({
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   const [shouldShowIndicator, setShouldShowIndicator] = useState(false);
   const timersRef = useRef<number[]>([]);
+  const pendingRef = useRef<PendingNavigation | null>(null);
   const currentUrl = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ""}`;
 
   const clearNavigation = useCallback(() => {
     for (const timer of timersRef.current) window.clearTimeout(timer);
     timersRef.current = [];
+    pendingRef.current = null;
     setPendingHref(null);
     setShouldShowIndicator(false);
   }, []);
@@ -68,16 +72,17 @@ export function AppRouteTransitionProvider({
       pendingHref,
       shouldShowIndicator,
       startNavigation(href: string) {
-        if (href === pendingHref || toComparableUrl(href) === toComparableUrl(currentUrl)) {
-          return;
-        }
+        if (isRepeatNavigation(pendingRef.current, href)) return false;
+        if (toComparableUrl(href) === toComparableUrl(currentUrl)) return true;
 
         clearNavigation();
+        pendingRef.current = { href, startedAt: Date.now() };
         setPendingHref(href);
         timersRef.current = [
           window.setTimeout(() => setShouldShowIndicator(true), INDICATOR_DELAY_MS),
           window.setTimeout(clearNavigation, NAVIGATION_TIMEOUT_MS),
         ];
+        return true;
       },
       clearNavigation,
     }),

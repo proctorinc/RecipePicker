@@ -757,6 +757,28 @@ export const updateKitchenTimeZoneAction = withActionLogging(
   },
 );
 
+/** Replaces the untouched "UTC" default with the owner's own time zone. */
+export async function detectKitchenTimeZoneAction(timeZone: string): Promise<{ updated: boolean }> {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+    const context = await requireHouseholdRole("owner");
+    if (context.householdTimeZone !== "UTC" || timeZone === "UTC") return { updated: false };
+
+    const { db, sqlite } = await openDatabase();
+    try {
+      await db.update(households).set({ timeZone, updatedAt: new Date().toISOString() })
+        .where(and(eq(households.householdId, context.householdId), eq(households.timeZone, "UTC"))).run();
+    } finally {
+      await sqlite.close();
+    }
+    logAudit("kitchen.time_zone_detected", { target: { householdId: context.householdId }, result: { timeZone } });
+    revalidateAll(["/settings/pinterest", "/history"]);
+    return { updated: true };
+  } catch {
+    return { updated: false };
+  }
+}
+
 export async function uploadKitchenLogoAction(formData: FormData): Promise<ActionState> {
   const submittedLogo = formData.get("logo");
   const logo = submittedLogo instanceof File && submittedLogo.size > 0 ? submittedLogo : null;
@@ -1727,9 +1749,17 @@ async function saveRecipeVersion(tx: DatabaseExecutor, input: {
     return;
   }
 
+  const original = buildRecipeVersionSnapshot(previous);
+  if (current?.versionNumber === 1 && isEmptySnapshot(current.snapshotJson) && original.ingredients.length + original.steps.length > 0) {
+    // Opening a recipe before it was parsed used to save an empty version 1.
+    await tx.update(householdRecipeVersions)
+      .set(toVersionColumns(original))
+      .where(eq(householdRecipeVersions.recipeVersionId, current.recipeVersionId))
+      .run();
+  }
   if (!current) {
     await tx.insert(householdRecipeVersions).values({
-      ...toVersionColumns(buildRecipeVersionSnapshot(previous)),
+      ...toVersionColumns(original),
       householdId, recipeId, versionNumber: 1, note: "Original recipe",
       createdByClerkUserId: clerkUserId, createdAt: previous.createdAt,
     }).run();
@@ -1747,6 +1777,15 @@ function toVersionColumns(snapshot: ReturnType<typeof buildRecipeVersionSnapshot
     stepsJson: JSON.stringify(snapshot.steps.map((item) => ({ section: item.section, text: item.text }))),
     snapshotJson: JSON.stringify(snapshot),
   };
+}
+
+function isEmptySnapshot(snapshotJson: string) {
+  try {
+    const { ingredients, steps } = JSON.parse(snapshotJson) as { ingredients?: unknown; steps?: unknown };
+    return Array.isArray(ingredients) && Array.isArray(steps) && ingredients.length + steps.length === 0;
+  } catch {
+    return false;
+  }
 }
 
 function getSnapshotIngredientLines(snapshotJson: string) {

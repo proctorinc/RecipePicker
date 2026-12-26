@@ -267,6 +267,30 @@ describe("Pinterest sync jobs", () => {
     expect(await withDb((db) => db.select().from(householdRecipeParseJobItems))).toHaveLength(2);
   });
 
+  it("never parses the backlog of earlier runs that chose not to parse", async () => {
+    boards = { one: [{ items: [pin("a")], bookmark: "1" }, { items: [pin("b")] }], two: [{ items: [] }] };
+    const cancelled = await start();
+    await processPinterestSyncJobPage(cancelled.jobId);
+    await cancelPinterestSync({ householdId: HOUSEHOLD, syncRunId: cancelled.syncRunId });
+    await withDb(async (db) => { await db.update(pinterestSyncJobs).set({ parseNewRecipes: false }).run(); });
+
+    await sync();
+    const parsed = await withDb((db) => db.select({ recipeId: householdRecipeParseJobItems.recipeId }).from(householdRecipeParseJobItems));
+    const recipes = await readRecipes();
+    expect(parsed).toEqual([{ recipeId: recipes.find((row) => row.pinterestPinId === "b")!.recipeId }]);
+  });
+
+  it("parses recipes whose hand-off failed after an earlier successful sync", async () => {
+    boards = { one: [{ items: [pin("a")] }], two: [{ items: [] }] };
+    await sync();
+    await withDb(async (db) => {
+      await db.delete(householdRecipeParseJobItems).run();
+      await db.update(pinterestSyncJobs).set({ recipeParseJobId: null, recipeParseJobQueuedAt: null }).run();
+    });
+    await sync();
+    expect(await withDb((db) => db.select().from(householdRecipeParseJobItems))).toHaveLength(1);
+  });
+
   it("retries a failed sync from its saved page and keeps the lease honest", async () => {
     boards = { one: [{ items: [pin("a")], bookmark: "1" }, { status: 500 }], two: [{ items: [] }] };
     const queued = await start();
@@ -346,13 +370,37 @@ describe("Pinterest authorization", () => {
     expect((await readAccount()).connectionStatus).toBe("reauthorization_required");
   });
 
-  it("asks for a reconnect only when the refresh token is definitively invalid", async () => {
+  it.each([
+    [400, { error: "invalid_grant" }],
+    [400, { code: 1, message: "Something unfamiliar" }],
+    [401, { message: "Authentication failed." }],
+  ])("asks for a reconnect when the refresh is rejected (%i %j)", async (status, body) => {
+    tokenReply = { status, body };
     const queued = await start();
-    await expect(processPinterestSyncJobPage(queued.jobId)).rejects.toThrow();
-    expect((await readAccount()).connectionStatus).toBe("active");
-
-    tokenReply = { status: 400, body: { error: "invalid_grant" } };
     await expect(processPinterestSyncJobPage(queued.jobId)).rejects.toThrow("reconnected");
+    expect((await readAccount()).connectionStatus).toBe("reauthorization_required");
+  });
+
+  it.each([
+    [401, { error: "invalid_client" }],
+    [400, { message: "Invalid client secret" }],
+    [429, {}],
+    [503, {}],
+  ])("keeps the connection when the refresh fails for another reason (%i %j)", async (status, body) => {
+    tokenReply = { status, body };
+    const queued = await start();
+    await expect(processPinterestSyncJobPage(queued.jobId)).rejects.toThrow("token refresh failed");
+    expect((await readAccount()).connectionStatus).toBe("active");
+  });
+
+  it("asks for a reconnect without calling Pinterest once the refresh token has expired", async () => {
+    await withDb(async (db) => {
+      await db.update(pinterestAccounts).set({ accessTokenExpiresAt: OLD, refreshTokenExpiresAt: OLD }).run();
+    });
+    const queued = await start();
+    pinterestApi.mockClear();
+    await expect(processPinterestSyncJobPage(queued.jobId)).rejects.toThrow("reconnected");
+    expect(pinterestApi).not.toHaveBeenCalled();
     expect((await readAccount()).connectionStatus).toBe("reauthorization_required");
   });
 });

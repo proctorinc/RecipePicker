@@ -36,19 +36,34 @@ export function cacheFeedScrollPosition(key: string, scrollY: number) {
   scrollPositions.set(key, scrollY);
 }
 
-/**
- * Returns what the reader last saw, unless the server has sent newer data
- * since. Going back reuses the page from the earlier visit, while a new visit,
- * a reload, or a change to the kitchen's recipes produces a newer one.
- */
-export function restoreFeed(key: string, serverGeneratedAt: number): RestoredFeed | null {
+/** Starts the expiry when the reader leaves, not when the feed last changed. */
+export function markFeedLeft(key: string) {
+  const entry = feedCache.get(key);
+  if (entry) entry.savedAt = Date.now();
+}
+
+let poppedHref: string | null = null;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    poppedHref = window.location.href;
+  });
+}
+
+/** Whether Back or Forward led to the current address. Each one counts once. */
+export function takeHistoryVisit() {
+  const isHistoryVisit = poppedHref === window.location.href;
+  poppedHref = null;
+  return isHistoryVisit;
+}
+
+/** Returns what the reader last saw when they come back to it, and nothing for a new visit. */
+export function restoreFeed(key: string, isHistoryVisit: boolean): RestoredFeed | null {
   if (feedCache.size === 0) return takePersistedFeed(key);
 
   const entry = feedCache.get(key);
-  const isUsable = entry
-    && Date.now() - entry.savedAt < FEED_CACHE_TTL_MS
-    && entry.page.generatedAt >= serverGeneratedAt;
-  return isUsable ? { page: entry.page, scrollY: scrollPositions.get(key) ?? 0 } : null;
+  if (!isHistoryVisit || !entry || Date.now() - entry.savedAt >= FEED_CACHE_TTL_MS) return null;
+  return { page: entry.page, scrollY: scrollPositions.get(key) ?? 0 };
 }
 
 /** Saves the visible feed when the document goes away, for a later browser "back". */
@@ -59,7 +74,7 @@ export function persistFeed(key: string) {
   try {
     window.sessionStorage.setItem(
       FEED_RESTORE_STORAGE_KEY,
-      JSON.stringify({ key, ...entry, scrollY: scrollPositions.get(key) ?? 0 }),
+      JSON.stringify({ key, page: entry.page, savedAt: Date.now(), scrollY: scrollPositions.get(key) ?? 0 }),
     );
   } catch {
     // Storage can be unavailable or full. The feed then simply starts at the top.
@@ -71,7 +86,7 @@ function takePersistedFeed(key: string): RestoredFeed | null {
     const value = window.sessionStorage.getItem(FEED_RESTORE_STORAGE_KEY);
     window.sessionStorage.removeItem(FEED_RESTORE_STORAGE_KEY);
     const [navigation] = window.performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
-    if (!value || navigation?.type !== "back_forward") return null;
+    if (!value || navigation?.type !== "back_forward" || navigation.name !== window.location.href) return null;
 
     const saved = JSON.parse(value) as Partial<FeedCacheEntry & RestoredFeed & { key: string }>;
     if (

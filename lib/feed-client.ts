@@ -29,8 +29,18 @@ export function appendFeedPage(current: FeedPinsPage, next: FeedPinsPage): FeedP
   };
 }
 
-/** Updates the cards already on screen without moving, adding, or removing any. */
+/**
+ * Brings the cards on screen up to date without moving them. Missing cards are
+ * dropped only if the server sent the whole feed. New recipes go last, and only
+ * once the reader has reached the end; otherwise paging or a new visit shows them.
+ */
 export function refreshFeedCards(current: FeedPinsPage, fresh: FeedPinsPage): FeedPinsPage {
+  if (fresh.generatedAt < current.generatedAt) return current;
+
   const freshById = new Map(fresh.items.map((item) => [item.recipeId, item]));
-  return { ...current, items: current.items.map((item) => freshById.get(item.recipeId) ?? item) };
+  const items = current.items
+    .filter((item) => fresh.hasMore || freshById.has(item.recipeId))
+    .map((item) => freshById.get(item.recipeId) ?? item);
+  const refreshed = { ...current, items, generatedAt: fresh.generatedAt };
+  return current.hasMore ? refreshed : { ...appendFeedPage(refreshed, fresh), generatedAt: fresh.generatedAt };
 }

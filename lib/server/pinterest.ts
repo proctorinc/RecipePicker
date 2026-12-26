@@ -458,7 +458,10 @@ function isUnauthorized(error: unknown) {
 
 async function refreshConnection(connection: ConnectionRow): Promise<string> {
   const { householdId, refreshTokenEncrypted } = connection;
-  if (!refreshTokenEncrypted) throw new PinterestReauthorizationError();
+  if (!refreshTokenEncrypted || hasPassed(connection.refreshTokenExpiresAt)) {
+    await markReauthorizationRequired(connection);
+    throw new PinterestReauthorizationError();
+  }
 
   let refreshed: TokenResponse;
   try {
@@ -470,7 +473,7 @@ async function refreshConnection(connection: ConnectionRow): Promise<string> {
       return decryptSecret(current.accessTokenEncrypted);
     }
     logError("pinterest.oauth.refresh_failed", error, { target: { householdId } });
-    if (!isInvalidGrant(error)) throw error;
+    if (!isRefreshTokenRejected(error)) throw error;
     await markReauthorizationRequired(connection);
     throw new PinterestReauthorizationError();
   }
@@ -507,10 +510,15 @@ async function refreshConnection(connection: ConnectionRow): Promise<string> {
   return decryptSecret((await findConnection(householdId)).accessTokenEncrypted);
 }
 
-function isInvalidGrant(error: unknown) {
+/** A rejected refresh means a dead token, unless Pinterest rejected the app's own credentials. */
+function isRefreshTokenRejected(error: unknown) {
   return error instanceof PinterestApiError
     && (error.status === 400 || error.status === 401)
-    && /invalid[\s_-]*grant|(invalid|expired|revoked)[^"]*refresh[\s_-]*token|refresh[\s_-]*token[^"]*(invalid|expired|revoked)/i.test(error.message);
+    && !/(invalid|unauthorized)[\s_-]*client|(client|consumer|app|application)[\s_-]*(id|secret|key|credentials?|authentication)\b/i.test(error.message);
+}
+
+function hasPassed(value: string | null) {
+  return value !== null && new Date(value).getTime() <= Date.now();
 }
 
 async function refreshPinterestToken(refreshToken: string) {

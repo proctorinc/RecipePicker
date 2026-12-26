@@ -1,8 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { useActionState, useEffect, useMemo, useState } from "react";
-import { useFormStatus } from "react-dom";
+import type { FormEvent, ReactNode } from "react";
+import { startTransition, useActionState, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -43,7 +42,7 @@ export function AiSettingsForm({
   /** The provider the saved key belongs to; any other provider needs its own key. */
   storedKeyProvider: string | null;
 }) {
-  const [state, formAction] = useActionState(action, initialActionState);
+  const [state, formAction, isPending] = useActionState(action, initialActionState);
   const [provider, setProvider] = useState(initialProvider);
   const providerModels = useMemo(() => modelCatalog[provider] ?? [], [modelCatalog, provider]);
   const [model, setModel] = useState(() => {
@@ -61,6 +60,7 @@ export function AiSettingsForm({
 
   useActionResult(state, (result) => {
     if (result.status === "success") {
+      setApiKey("");
       toast.success(result.message);
     } else {
       toast.error(result.message);
@@ -73,8 +73,23 @@ export function AiSettingsForm({
     }
   }, [model, providerModels]);
 
+  // A form `action` resets the selects to their first option when it finishes, which would
+  // pair the typed key with the wrong provider on the next save.
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isPending) {
+      return;
+    }
+
+    const formData = new FormData();
+    formData.set("provider", provider);
+    formData.set("model", model);
+    formData.set("apiKey", apiKey);
+    startTransition(() => formAction(formData));
+  }
+
   return (
-    <form action={formAction} className="grid gap-4">
+    <form onSubmit={submit} className="grid gap-4">
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="Provider">
           <select
@@ -138,7 +153,7 @@ export function AiSettingsForm({
       ) : null}
 
       <div className="flex justify-end">
-        <SubmitButton>Save and test connection</SubmitButton>
+        <SubmitButton pending={isPending}>Save and test connection</SubmitButton>
       </div>
     </form>
   );
@@ -159,9 +174,13 @@ function Field({
   );
 }
 
-function SubmitButton({ children }: { children: ReactNode }) {
-  const { pending } = useFormStatus();
-
+function SubmitButton({
+  pending,
+  children,
+}: {
+  pending: boolean;
+  children: ReactNode;
+}) {
   return (
     <Button type="submit" variant="default" disabled={pending}>
       {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

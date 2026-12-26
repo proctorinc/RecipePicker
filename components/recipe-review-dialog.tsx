@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
+import { unstable_rethrow } from "next/navigation";
+import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import {
@@ -10,6 +11,7 @@ import {
 } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 import { downscaleImageFile } from "@/lib/client-image";
+import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES } from "@/lib/upload-limits";
 import type { RecipeReviewView } from "@/types/view-models";
 import { formatDay, getTodayDayString } from "@/lib/utils";
 import { StarRating } from "@/components/star-rating";
@@ -24,7 +26,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useActionResult } from "@/components/use-action-result";
 
 const initialActionState: ActionState = {
   status: "idle",
@@ -63,7 +64,6 @@ export function RecipeReviewDialog({
   onSuccess,
 }: RecipeReviewDialogProps) {
   const action = review ? updateRecipeReviewAction : createRecipeReviewAction;
-  const [state, formAction, isSaving] = useActionState(action, initialActionState);
   const defaultRating = useMemo(
     () => review?.ratingValue ?? initialRating ?? 3.5,
     [initialRating, review?.ratingValue],
@@ -75,8 +75,7 @@ export function RecipeReviewDialog({
   const [note, setNote] = useState(review?.note ?? "");
   const [removeImage, setRemoveImage] = useState(false);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
-  const [isPreparing, startTransition] = useTransition();
-  const pending = isPreparing || isSaving;
+  const [pending, startTransition] = useTransition();
   const openDatePickerRef = useRef(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -93,16 +92,6 @@ export function RecipeReviewDialog({
     setSelectedImage(null);
     if (imageInputRef.current) imageInputRef.current.value = "";
   }, [defaultEatenOn, defaultRating, open, review?.note]);
-
-  useActionResult(state, (result) => {
-    if (result.status === "success") {
-      toast.success(result.message);
-      onOpenChange(false);
-      onSuccess?.();
-    } else {
-      toast.error(result.message);
-    }
-  });
 
   useEffect(() => {
     if (!dateIncluded || !openDatePickerRef.current) return;
@@ -123,8 +112,27 @@ export function RecipeReviewDialog({
     if (pending) return;
     const formData = new FormData(event.currentTarget);
     startTransition(async () => {
-      if (selectedImage) formData.set("image", await downscaleImageFile(selectedImage));
-      startTransition(() => formAction(formData));
+      try {
+        if (selectedImage) {
+          const prepared = await downscaleImageFile(selectedImage);
+          if (prepared.size > MAX_UPLOAD_BYTES || !ALLOWED_UPLOAD_IMAGE_TYPES.includes(prepared.type)) {
+            toast.error("That image can't be used. Choose a smaller JPG, PNG, or WebP.");
+            return;
+          }
+          formData.set("image", prepared);
+        }
+        const result = await action(initialActionState, formData);
+        if (result.status === "success") {
+          toast.success(result.message);
+          onOpenChange(false);
+          onSuccess?.();
+        } else {
+          toast.error(result.message);
+        }
+      } catch (error) {
+        unstable_rethrow(error);
+        toast.error("Couldn't save the review. Check your connection and try again.");
+      }
     });
   }
 
