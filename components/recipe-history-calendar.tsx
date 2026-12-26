@@ -53,6 +53,7 @@ import type {
   RecipeHistoryRecipeOption,
 } from "@/types/view-models";
 
+const NO_RECIPES: RecipeHistoryRecipeOption[] = [];
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 type ReviewDialogTarget = {
@@ -79,6 +80,9 @@ export function RecipeHistoryCalendar({
   );
   const [editingReview, setEditingReview] =
     useState<RecipeHistoryEventView | null>(null);
+  const [recipeOptions, setRecipeOptions] = useState<RecipeHistoryRecipeOption[] | null>(null);
+  const [recipeOptionsFailed, setRecipeOptionsFailed] = useState(false);
+  const isLoadingRecipeOptionsRef = useRef(false);
   const [searchValue, setSearchValue] = useState("");
   const deferredSearchValue = useDeferredValue(searchValue);
   const [fallbackResult, setFallbackResult] = useState<{
@@ -129,16 +133,16 @@ export function RecipeHistoryCalendar({
 
   const titleMatches = useMemo(() => {
     const terms = deferredSearchValue.trim().toLocaleLowerCase().split(/\s+/);
-    return history.recipeOptions
+    return (recipeOptions ?? NO_RECIPES)
       .filter((recipe) => {
         const title = recipe.recipeTitle.toLocaleLowerCase();
         return terms.every((term) => title.includes(term));
       })
       .slice(0, 12);
-  }, [deferredSearchValue, history.recipeOptions]);
+  }, [deferredSearchValue, recipeOptions]);
 
   const trimmedSearch = deferredSearchValue.trim();
-  const fallbackQuery = titleMatches.length === 0 && trimmedSearch.length >= 3 ? trimmedSearch : "";
+  const fallbackQuery = recipeOptions && titleMatches.length === 0 && trimmedSearch.length >= 3 ? trimmedSearch : "";
 
   useEffect(() => {
     if (!fallbackQuery) return;
@@ -171,14 +175,18 @@ export function RecipeHistoryCalendar({
   const currentFallback = fallbackQuery && fallbackResult?.query === fallbackQuery ? fallbackResult : null;
   const visibleRecipeOptions = useMemo(() => {
     if (!currentFallback) return titleMatches;
-    const optionsById = new Map(history.recipeOptions.map((option) => [option.recipeId, option]));
+    const optionsById = new Map((recipeOptions ?? NO_RECIPES).map((option) => [option.recipeId, option]));
     return currentFallback.recipeIds.flatMap((recipeId) => optionsById.get(recipeId) ?? []);
-  }, [currentFallback, history.recipeOptions, titleMatches]);
-  const emptySearchMessage = fallbackQuery && !currentFallback
-    ? "Searching…"
-    : currentFallback?.failed
-      ? "Search isn't working right now. Try again in a moment."
-      : "No recipes matched that search.";
+  }, [currentFallback, recipeOptions, titleMatches]);
+  const emptySearchMessage = recipeOptionsFailed
+    ? "Your recipes couldn't be loaded. Close this and try again."
+    : !recipeOptions
+      ? "Loading your recipes…"
+      : fallbackQuery && !currentFallback
+        ? "Searching…"
+        : currentFallback?.failed
+          ? "Search isn't working right now. Try again in a moment."
+          : "No recipes matched that search.";
 
   function openDay(day: RecipeHistoryDayView) {
     if (cartSelectionMode) {
@@ -212,6 +220,8 @@ export function RecipeHistoryCalendar({
         } else {
           toast.error(result.message);
         }
+      } catch {
+        toast.error("Unable to create the cart. Check your connection and try again.");
       } finally {
         isCreatingCartRef.current = false;
       }
@@ -236,6 +246,23 @@ export function RecipeHistoryCalendar({
   function openRecipePicker() {
     setSearchValue("");
     setRecipePickerOpen(true);
+    void loadRecipeOptions();
+  }
+
+  async function loadRecipeOptions() {
+    if (recipeOptions || isLoadingRecipeOptionsRef.current) return;
+    isLoadingRecipeOptionsRef.current = true;
+    setRecipeOptionsFailed(false);
+    try {
+      const response = await fetch("/api/recipes/options");
+      if (!response.ok) throw new Error("Unable to load recipes.");
+      const data = (await response.json()) as { recipes: RecipeHistoryRecipeOption[] };
+      setRecipeOptions(data.recipes);
+    } catch {
+      setRecipeOptionsFailed(true);
+    } finally {
+      isLoadingRecipeOptionsRef.current = false;
+    }
   }
 
   function handleEventDeleteSuccess() {
@@ -273,7 +300,12 @@ export function RecipeHistoryCalendar({
       const result = await createRecipeEventsAction(
         { status: "idle", message: "" },
         formData,
-      );
+      ).catch(() => null);
+
+      if (!result) {
+        toast.error("Unable to add those days. Check your connection and try again.");
+        return;
+      }
 
       if (result.status === "success") {
         toast.success(result.message);

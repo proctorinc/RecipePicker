@@ -1,11 +1,11 @@
 "use client";
 
-import { useActionState, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useFormStatus } from "react-dom";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Switch } from "@/components/ui/switch";
 import { setPinterestAutoSyncEnabledAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -26,7 +26,7 @@ export function PinterestAutoSyncToggle({
   const formRef = useRef<HTMLFormElement>(null);
   const enabledInputRef = useRef<HTMLInputElement>(null);
   const [checked, setChecked] = useState(enabled);
-  const [state, formAction] = useActionState(
+  const [state, formAction] = useSafeActionState(
     setPinterestAutoSyncEnabledAction,
     initialState,
   );

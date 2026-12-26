@@ -1,11 +1,11 @@
 "use client";
 
 import { Check, Loader2, Plus } from "lucide-react";
-import { useActionState, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { toast } from "sonner";
 
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -29,7 +29,7 @@ export function BoardSyncPicker({ boards }: { boards: BoardSyncSummary[] }) {
   const availableBoards = boards.filter((board) => !board.syncEnabled);
   const [open, setOpen] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState(availableBoards[0]?.boardId ?? "");
-  const [state, formAction] = useActionState(setBoardSyncEnabledAction, initialState);
+  const [state, formAction] = useSafeActionState(setBoardSyncEnabledAction, initialState);
 
   useEffect(() => {
     setSelectedBoardId(availableBoards[0]?.boardId ?? "");

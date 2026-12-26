@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { householdRecipeEvents, householdRecipeReviews } from "@/lib/server/db";
-import { getRecipeHistoryPage } from "@/lib/server/queries";
+import { getRecipeDetail, getRecipeHistoryPage, getRecipeOptions } from "@/lib/server/queries";
 import { addRecipe, createTestKitchen, openTestDatabase, TEST_CONTEXT, TEST_TIME, type TestKitchen } from "@/lib/server/queries-test-kitchen";
 
 vi.mock("@/lib/server/auth", () => ({
   listHouseholdMembers: vi.fn().mockResolvedValue([]),
   requireHouseholdContext: vi.fn(async () => TEST_CONTEXT),
+}));
+vi.mock("@/lib/server/clerk-users", () => ({
+  getClerkUsersByIds: vi.fn(async (ids: string[]) => new Map(ids.map((id) => [id, { displayName: `Name of ${id}` }]))),
 }));
 vi.mock("@/lib/server/database", () => ({ openDatabase: () => openTestDatabase() }));
 
@@ -32,7 +35,7 @@ describe("getRecipeHistoryPage", () => {
 
     const page = await getRecipeHistoryPage("2026-06", "recipe_b");
 
-    expect(page.recipeOptions.map((recipe) => recipe.recipeId)).toEqual(["recipe_a", "recipe_b"]);
+    expect((await getRecipeOptions()).map((recipe) => recipe.recipeId)).toEqual(["recipe_a", "recipe_b"]);
     expect(page.selectedRecipe).toEqual({
       recipeId: "recipe_b",
       recipeTitle: "Basil Soup",
@@ -62,5 +65,20 @@ describe("getRecipeHistoryPage", () => {
     const page = await getRecipeHistoryPage("2026-06");
 
     expect(page.days.filter((day) => day.events.length > 0).map((day) => day.date)).toEqual(["2026-05-31", "2026-06-15"]);
+  });
+
+  it("still names a reviewer who is no longer in the kitchen", async () => {
+    const [event] = await kitchen.db.insert(householdRecipeEvents).values({
+      householdId: "household_1", recipeId: "recipe_a", date: "2026-06-10", createdByClerkUserId: "former", createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    }).returning();
+    await kitchen.db.insert(householdRecipeReviews).values({
+      householdId: "household_1", recipeId: "recipe_a", eventId: event.eventId, reviewedByClerkUserId: "former", ratingValue: 5, createdAt: TEST_TIME, updatedAt: TEST_TIME,
+    });
+
+    const page = await getRecipeHistoryPage("2026-06");
+    const recipe = await getRecipeDetail("recipe_a");
+
+    expect(page.days.flatMap((day) => day.events).map((item) => item.review?.reviewerName)).toEqual(["Name of former"]);
+    expect(recipe?.reviews.map((review) => review.reviewerName)).toEqual(["Name of former"]);
   });
 });

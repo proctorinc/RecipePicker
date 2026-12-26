@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { calendarFilterValues, ratingFilterValues } from "@/lib/feed-filters";
-import { getFeedPinsPage } from "@/lib/server/queries";
+import { MAX_REFRESHED_FEED_CARDS } from "@/lib/feed-client";
+import { getFeedCards, getFeedPinsPage } from "@/lib/server/queries";
 import { toErrorResponse, withRouteLogging } from "@/lib/server/logger";
+
+const recipeIdsSchema = z.array(z.string().min(1).max(64)).min(1).max(MAX_REFRESHED_FEED_CARDS);
 
 const requestSchema = z.object({
   q: z.string().optional(),
@@ -24,6 +27,11 @@ export const GET = withRouteLogging(
   "api.feed",
   async (request: Request) => {
     const url = new URL(request.url);
+    const recipeIds = url.searchParams.get("recipeIds");
+    if (recipeIds !== null) {
+      return NextResponse.json({ items: await getFeedCards(recipeIdsSchema.parse(recipeIds.split(","))) });
+    }
+
     const parsed = requestSchema.parse({
       q: url.searchParams.get("q") ?? undefined,
       cursor: url.searchParams.get("cursor"),

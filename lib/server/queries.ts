@@ -44,6 +44,7 @@ import {
   SAVE_FOR_LATER_TAG_NORMALIZED_NAME,
 } from "@/lib/recipe-tags";
 import { defaultFeedFilters, hasActiveFeedFilters, type FeedFilters } from "@/lib/feed-filters";
+import { MAX_REFRESHED_FEED_CARDS } from "@/lib/feed-client";
 import {
   buildCalendarDays,
   expandDayRange,
@@ -225,6 +226,31 @@ export async function getFeedPinsPage({
   }
 }
 
+/** Fresh cards for recipes already on screen. Removed recipes, and other kitchens' recipes, are left out. */
+export async function getFeedCards(recipeIds: string[]): Promise<FeedPinCard[]> {
+  const { householdId } = await requireHouseholdContext();
+  const ids = [...new Set(recipeIds)].slice(0, MAX_REFRESHED_FEED_CARDS);
+  if (ids.length === 0) return [];
+  const { db, sqlite } = await openDatabase();
+
+  try {
+    const rows = await db.select({
+      recipeId: householdRecipes.recipeId,
+      householdId: householdRecipes.householdId,
+      removedAt: householdRecipes.removedAt,
+    })
+      .from(householdRecipes)
+      // Scoped below instead of here, so SQLite looks up these ids rather than walking the kitchen's index.
+      .where(inArray(householdRecipes.recipeId, ids));
+    const visible = rows.filter((row) => row.householdId === householdId && row.removedAt === null);
+    return await loadFeedCards(db, householdId, visible.map(({ recipeId }) => ({
+      recipeId, updatedAt: "", averageRating: null, searchMatchTier: getBestSearchMatchTier([]), searchMatches: [],
+    })));
+  } finally {
+    await sqlite.close();
+  }
+}
+
 export async function getRecipeDetail(
   recipeId: string,
 ): Promise<RecipeDetailView | null> {
@@ -302,7 +328,7 @@ export async function getRecipeDetail(
     const selectedExtraction = row.pin.recipeExtractions.find(
       (extraction) => extraction.selected && extraction.sourceId === row.recipeInstructions?.sourceId,
     ) ?? latestExtraction;
-    const reviewerNames = await getReviewerNameMap(context.householdId);
+    const reviewerNames = await getReviewerNameMap(row.reviews);
     const reviews = row.reviews
       .map((review) => toRecipeReviewView(review, row, reviewerNames, context, versionNumberForReview(review.recipeVersionId, versions)))
       .sort(compareReviewsByDate);
@@ -566,7 +592,7 @@ export async function getRecipeHistoryPage(
   const calendarDays = buildCalendarDays(month);
 
   try {
-    const [eventRows, recipeRows, ratings, reviewerNames] = await Promise.all([
+    const [eventRows, [selectedRecipe = null]] = await Promise.all([
       db.query.householdRecipeEvents.findMany({
         where: (table, { and, eq }) =>
           and(
@@ -589,28 +615,15 @@ export async function getRecipeHistoryPage(
           review: true,
         },
       }),
-      selectRecipeSummaries(db, activeRecipesOf(context.householdId)),
-      getRatingAggregates(db, context.householdId),
-      getReviewerNameMap(context.householdId),
+      selectedRecipeId
+        ? loadRecipeOptions(db, context.householdId, selectedRecipeId)
+        : [],
     ]);
-    const [images, versionNumbers] = await Promise.all([
-      resolveSummaryImages(db, recipeRows),
+    const [versionNumbers, reviewerNames] = await Promise.all([
       getVersionNumbers(db, eventRows.flatMap((event) => event.review?.recipeVersionId ?? [])),
+      getReviewerNameMap(eventRows.flatMap((event) => event.review ?? [])),
     ]);
 
-    const recipeOptions = recipeRows
-      .map((recipe) => ({
-        recipeId: recipe.recipeId,
-        recipeTitle: getSummaryTitle(recipe),
-        recipeImageUrl: images.get(recipe.recipeId)?.imageUrl ?? null,
-        recipePreviewImageUrl: images.get(recipe.recipeId)?.previewImageUrl ?? null,
-        dominantColor: recipe.dominantColor,
-        ...(ratings.get(recipe.recipeId) ?? UNRATED),
-      }) satisfies RecipeHistoryRecipeOption)
-      .sort((left, right) => left.recipeTitle.localeCompare(right.recipeTitle));
-    const selectedRecipe =
-      recipeOptions.find((recipe) => recipe.recipeId === selectedRecipeId) ??
-      null;
     const eventsByDate = new Map<string, RecipeHistoryEventView[]>();
 
     for (const event of eventRows) {
@@ -636,12 +649,46 @@ export async function getRecipeHistoryPage(
       previousMonth: shiftMonth(month, -1),
       nextMonth: shiftMonth(month, 1),
       days,
-      recipeOptions,
       selectedRecipe,
     };
   } finally {
     await sqlite.close();
   }
+}
+
+/** Every recipe a meal can be planned from. Loaded only when the recipe search opens. */
+export async function getRecipeOptions(): Promise<RecipeHistoryRecipeOption[]> {
+  const { householdId } = await requireHouseholdContext();
+  const { db, sqlite } = await openDatabase();
+  try {
+    return await loadRecipeOptions(db, householdId);
+  } finally {
+    await sqlite.close();
+  }
+}
+
+async function loadRecipeOptions(
+  db: DatabaseHandle,
+  householdId: string,
+  recipeId?: string,
+): Promise<RecipeHistoryRecipeOption[]> {
+  const [recipes, ratings] = await Promise.all([
+    selectRecipeSummaries(db, recipeId
+      ? and(eq(householdRecipes.recipeId, recipeId), activeRecipesOf(householdId))
+      : activeRecipesOf(householdId)),
+    getRatingAggregates(db, householdId, recipeId ? [recipeId] : undefined),
+  ]);
+  const images = await resolveSummaryImages(db, recipes);
+  return recipes
+    .map((recipe) => ({
+      recipeId: recipe.recipeId,
+      recipeTitle: getSummaryTitle(recipe),
+      recipeImageUrl: images.get(recipe.recipeId)?.imageUrl ?? null,
+      recipePreviewImageUrl: images.get(recipe.recipeId)?.previewImageUrl ?? null,
+      dominantColor: recipe.dominantColor,
+      ...(ratings.get(recipe.recipeId) ?? UNRATED),
+    }))
+    .sort((left, right) => left.recipeTitle.localeCompare(right.recipeTitle));
 }
 
 export async function getShoppingCartPage(): Promise<ShoppingCartPageView> {
@@ -2603,13 +2650,10 @@ function toAverageRating(total: number, reviewCount: number) {
   return Math.round((total / reviewCount) * 10) / 10;
 }
 
-async function getReviewerNameMap(householdId: string) {
-  const members = await listHouseholdMembers(householdId);
-  const users = await getClerkUsersByIds(members.map((member) => member.clerkUserId));
-  return new Map(members.map((member) => [
-    member.clerkUserId,
-    users.get(member.clerkUserId)?.displayName ?? "Kitchen cook",
-  ]));
+/** Looks up the reviewers themselves, so cooks who have left the kitchen keep their names. */
+async function getReviewerNameMap(reviews: Array<{ reviewedByClerkUserId: string | null }>) {
+  const users = await getClerkUsersByIds(reviews.flatMap((review) => review.reviewedByClerkUserId ?? []));
+  return new Map([...users].map(([id, user]) => [id, user.displayName]));
 }
 
 function toRecipeReviewView(

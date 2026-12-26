@@ -1,12 +1,12 @@
 "use client";
 
-import { useActionState, useOptimistic, useRef, useTransition } from "react";
+import { useOptimistic, useRef, useTransition } from "react";
 import { Bookmark } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { toggleSaveForLaterAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 
@@ -19,7 +19,7 @@ export function SaveForLaterButton({
   recipeId: string;
   initiallySaved: boolean;
 }) {
-  const [state, toggleSaveForLater] = useActionState(toggleSaveForLaterAction, initialState);
+  const [state, toggleSaveForLater] = useSafeActionState(toggleSaveForLaterAction, initialState);
   const [isSaved, setOptimisticSaved] = useOptimistic(initiallySaved);
   const [, startTransition] = useTransition();
   const isTogglingRef = useRef(false);

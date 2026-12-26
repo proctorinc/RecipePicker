@@ -1,13 +1,13 @@
 "use client";
 
 import type { FormEvent, ReactNode } from "react";
-import { startTransition, useActionState, useEffect, useMemo, useState } from "react";
+import { startTransition, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import type { ActionState } from "@/lib/actions/types";
 
 type ModelOption = {
@@ -42,7 +42,7 @@ export function AiSettingsForm({
   /** The provider the saved key belongs to; any other provider needs its own key. */
   storedKeyProvider: string | null;
 }) {
-  const [state, formAction, isPending] = useActionState(action, initialActionState);
+  const [state, formAction, isPending] = useSafeActionState(action, initialActionState);
   const [provider, setProvider] = useState(initialProvider);
   const providerModels = useMemo(() => modelCatalog[provider] ?? [], [modelCatalog, provider]);
   const [model, setModel] = useState(() => {

@@ -1,6 +1,17 @@
 "use client";
 
-import { startTransition, useEffect, useRef, type FormEvent } from "react";
+import { startTransition, useActionState, useEffect, useRef, type FormEvent } from "react";
+
+import type { ActionState } from "@/lib/actions/types";
+import { withActionFailureState } from "@/lib/client-action";
+
+/** `useActionState` that keeps the form on screen when the server cannot be reached. */
+export function useSafeActionState(
+  action: (state: ActionState, formData: FormData) => Promise<ActionState>,
+  initialState: ActionState,
+) {
+  return useActionState(withActionFailureState(action), initialState);
+}
 
 /**
  * Runs `handler` exactly once for each new, non-idle action state object.

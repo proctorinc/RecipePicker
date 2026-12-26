@@ -1,11 +1,11 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ImagePlus, Loader2, WandSparkles } from "lucide-react";
 import { toast } from "sonner";
 
-import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { createCustomRecipeAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ export function CustomRecipeForm({ boards, canPublish }: { boards: Board[]; canP
   const [publishToPinterest, setPublishToPinterest] = useState(false);
   const [boardId, setBoardId] = useState("");
   const hasLoadedDraft = useRef(false);
-  const [state, formAction, pending] = useActionState(createCustomRecipeAction, initialState);
+  const [state, formAction, pending] = useSafeActionState(createCustomRecipeAction, initialState);
 
   useEffect(() => {
     try {

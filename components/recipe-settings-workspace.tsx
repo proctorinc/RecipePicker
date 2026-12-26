@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { CheckCircle2, ChevronDown, Circle, Dot, MessageSquarePlus, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -16,7 +16,7 @@ import { formatIngredientUnit } from "@/lib/ingredient-units";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { RecipeExtractionFeedbackCategory, RecipeOpsDetail } from "@/types/view-models";
 import { LocalDateTime } from "@/components/local-date-time";
-import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -102,7 +102,7 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
   const [steps, setSteps] = useState(detail.steps);
   const [saveChoiceOpen, setSaveChoiceOpen] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
-  const [state, formAction, isSaving] = useActionState(saveRecipeContentAction, initialActionState);
+  const [state, formAction, isSaving] = useSafeActionState(saveRecipeContentAction, initialActionState);
   const [, startTransition] = useTransition();
 
   useEffect(() => {
@@ -338,7 +338,7 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
 function RecipeFeedbackEditor({ detail }: { detail: RecipeOpsDetail }) {
   const [summary, setSummary] = useState(detail.recipeFeedback?.summary ?? "");
   const [note, setNote] = useState(detail.recipeFeedback?.note ?? "");
-  const [state, formAction] = useActionState(saveRecipeFeedbackAction, initialActionState);
+  const [state, formAction] = useSafeActionState(saveRecipeFeedbackAction, initialActionState);
 
   useEffect(() => {
     setSummary(detail.recipeFeedback?.summary ?? "");
@@ -401,7 +401,7 @@ function RunFeedbackForm({
 }) {
   const [category, setCategory] = useState<RecipeExtractionFeedbackCategory>("missing_steps");
   const [note, setNote] = useState("");
-  const [state, formAction, pending] = useActionState(saveExtractionFeedbackAction, initialActionState);
+  const [state, formAction, pending] = useSafeActionState(saveExtractionFeedbackAction, initialActionState);
 
   useActionResult(state, (result) => {
     if (result.status === "success") {

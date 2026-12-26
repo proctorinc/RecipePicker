@@ -15,7 +15,7 @@ export function DialogOverlay({ className, ...props }: React.ComponentProps<type
   return <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-black/45 backdrop-blur-sm", className)} {...props} />;
 }
 
-export function DialogContent({ className, children, ...props }: React.ComponentProps<typeof DialogPrimitive.Content>) {
+export function DialogContent({ className, children, onEscapeKeyDown, ...props }: React.ComponentProps<typeof DialogPrimitive.Content>) {
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -24,6 +24,11 @@ export function DialogContent({ className, children, ...props }: React.Component
           "fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[32px] border border-border bg-background p-6 shadow-soft",
           className,
         )}
+        onEscapeKeyDown={(event) => {
+          // An open suggestion list closes first; see useCombobox.
+          if (event.target instanceof Element && event.target.hasAttribute("data-escape-closes-list")) event.preventDefault();
+          else onEscapeKeyDown?.(event);
+        }}
         {...props}
       >
         {children}

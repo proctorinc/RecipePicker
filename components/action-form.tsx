@@ -1,14 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useActionState } from "react";
 import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button, type ButtonProps } from "@/components/ui/button";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { type ActionState } from "@/lib/actions/types";
 
 const initialActionState: ActionState = {
@@ -36,7 +35,7 @@ export function ActionForm({
   /** Asks before submitting. Use for destructive or costly actions. */
   confirmMessage?: string;
 }) {
-  const [state, formAction] = useActionState(action, initialActionState);
+  const [state, formAction] = useSafeActionState(action, initialActionState);
   const router = useRouter();
 
   useActionResult(state, (result) => {

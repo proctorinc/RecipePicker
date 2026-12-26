@@ -1,10 +1,10 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
-import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
 import { updateKitchenTimeZoneAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -12,7 +12,7 @@ import type { ActionState } from "@/lib/actions/types";
 const initialState: ActionState = { status: "idle", message: "" };
 
 export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }) {
-  const [state, action, pending] = useActionState(updateKitchenTimeZoneAction, initialState);
+  const [state, action, pending] = useSafeActionState(updateKitchenTimeZoneAction, initialState);
   const [selectedTimeZone, setSelectedTimeZone] = useState(timeZone);
   const router = useRouter();
 

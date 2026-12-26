@@ -1,20 +1,23 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useState, useTransition, type FormEvent } from "react";
+import { useEffect, useState, useTransition, type FormEvent } from "react";
 import { useFormStatus } from "react-dom";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
+import { useCombobox } from "@/components/use-combobox";
 import { filterIngredientUnitOptions } from "@/lib/ingredient-units";
 import {
   parseIngredientReviewPageWithAiAction,
   reviewIngredientAction,
 } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
+import { withActionFailureState } from "@/lib/client-action";
+import { cn } from "@/lib/utils";
 import type { CanonicalIngredientOption, IngredientReviewItemView } from "@/types/view-models";
 
 const initialState: ActionState = { status: "idle", message: "" };
@@ -33,7 +36,7 @@ export function IngredientReviewTable({
   const [open, setOpen] = useState(false);
   const [reviewedIds, setReviewedIds] = useState<string[]>([]);
   const [reviewedCount, setReviewedCount] = useState(0);
-  const [parseState, parseAction] = useActionState(parseIngredientReviewPageWithAiAction, initialState);
+  const [parseState, parseAction] = useSafeActionState(parseIngredientReviewPageWithAiAction, initialState);
   // Tracked by ID because the queue shifts whenever the server refreshes it.
   const remaining = items.filter((entry) => !reviewedIds.includes(entry.ingredientId));
   const item = remaining[0] ?? null;
@@ -123,7 +126,7 @@ function IngredientReviewForm({ item, onDone }: {
     if (isPending) return;
     const formData = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
     startTransition(async () => {
-      const result = await reviewIngredientAction(initialState, formData);
+      const result = await withActionFailureState(reviewIngredientAction)(initialState, formData);
       if (result.status === "success") {
         toast.success(result.message);
         onDone();
@@ -185,8 +188,14 @@ function IngredientSearch({
   onChange: (value: string) => void;
   onSelect: (option: CanonicalIngredientOption) => void;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
   const [matches, setMatches] = useState<CanonicalIngredientOption[]>([]);
+  const combobox = useCombobox({
+    options: matches,
+    getOptionId: (option) => option.canonicalIngredientId,
+    onSelect,
+    label: "Ingredients",
+    hasEmptyMessage: Boolean(value.trim()),
+  });
 
   useEffect(() => {
     const query = value.trim();
@@ -210,17 +219,14 @@ function IngredientSearch({
     <Input
       name="ingredientText"
       value={value}
-      onChange={(event) => { onChange(event.target.value); setIsOpen(true); }}
-      onFocus={() => setIsOpen(true)}
-      onBlur={() => window.setTimeout(() => setIsOpen(false), 150)}
+      onChange={(event) => onChange(event.target.value)}
       placeholder="Search ingredients, e.g. yellow onion"
       required
-      role="combobox"
-      aria-autocomplete="list"
-      aria-expanded={isOpen}
+      aria-label="What is the ingredient?"
+      {...combobox.inputProps}
     />
-    {isOpen ? <div className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
-      {matches.map((option) => <button key={option.canonicalIngredientId} type="button" className={`block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary ${canonicalIngredientId === option.canonicalIngredientId ? "bg-secondary" : ""}`} onMouseDown={(event) => event.preventDefault()} onClick={() => { onSelect(option); setIsOpen(false); }}>
+    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
+      {matches.map((option, index) => <button key={option.canonicalIngredientId} type="button" {...combobox.getOptionProps(index)} className={cn("block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary", (combobox.activeIndex >= 0 ? index === combobox.activeIndex : canonicalIngredientId === option.canonicalIngredientId) && "bg-secondary")}>
         {option.displayName}{option.parentDisplayName ? <span className="text-muted-foreground"> · {option.parentDisplayName}</span> : null}
       </button>)}
       {!matches.length && value.trim() ? <p className="px-3 py-2 text-sm text-muted-foreground">No matching ingredient. “{value.trim()}” will be saved as a new ingredient.</p> : null}
@@ -230,8 +236,14 @@ function IngredientSearch({
 }
 
 function MeasurementSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [isOpen, setIsOpen] = useState(false);
   const matches = filterIngredientUnitOptions(value);
+  const combobox = useCombobox({
+    options: matches,
+    getOptionId: (option) => option.value,
+    onSelect: (option) => onChange(option.value),
+    label: "Measurements",
+    hasEmptyMessage: Boolean(value.trim()),
+  });
   const hasExactMatch = matches.some((option) => option.value === value.trim().toLowerCase() || option.aliases.includes(value.trim().toLowerCase()));
 
   return <label className="relative space-y-2">
@@ -239,16 +251,13 @@ function MeasurementSearch({ value, onChange }: { value: string; onChange: (valu
     <Input
       name="unit"
       value={value}
-      onChange={(event) => { onChange(event.target.value); setIsOpen(true); }}
-      onFocus={() => setIsOpen(true)}
-      onBlur={() => window.setTimeout(() => setIsOpen(false), 150)}
+      onChange={(event) => onChange(event.target.value)}
       placeholder="Search measurements, e.g. cup"
-      role="combobox"
-      aria-autocomplete="list"
-      aria-expanded={isOpen}
+      aria-label="Measurement"
+      {...combobox.inputProps}
     />
-    {isOpen ? <div className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
-      {matches.map((option) => <button key={option.value} type="button" className="block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(option.value); setIsOpen(false); }}>
+    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
+      {matches.map((option, index) => <button key={option.value} type="button" {...combobox.getOptionProps(index)} className={cn("block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary", index === combobox.activeIndex && "bg-secondary")}>
         {option.label}<span className="ml-2 text-muted-foreground">{option.aliases.join(", ")}</span>
       </button>)}
       {!matches.length && value.trim() ? <p className="px-3 py-2 text-sm text-muted-foreground">No matching measurement. “{value.trim()}” will be saved as a new measurement.</p> : null}

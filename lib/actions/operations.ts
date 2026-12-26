@@ -17,7 +17,14 @@ import {
   requireOwnerOrAdminSettingsAccess,
   upsertUserSubscriptionTier,
 } from "@/lib/server/access";
-import { joinHouseholdWithInvite, requireHouseholdContext, requireHouseholdRole } from "@/lib/server/auth";
+import {
+  joinHouseholdWithInvite,
+  leaveHousehold,
+  removeHouseholdMember,
+  requireHouseholdContext,
+  requireHouseholdRole,
+  transferHouseholdOwnership,
+} from "@/lib/server/auth";
 import { openDatabase } from "@/lib/server/database";
 import {
   householdInvites,
@@ -1107,6 +1114,61 @@ export const joinHouseholdInviteAction = withActionLogging(
     return toErrorState(error, "Unable to join this kitchen.");
   }
 },
+);
+
+export const transferKitchenOwnershipAction = withActionLogging(
+  "action.transfer_kitchen_ownership",
+  async (_: ActionState, formData: FormData): Promise<ActionState> => {
+    const targetClerkUserId = String(formData.get("clerkUserId") ?? "").trim();
+    if (!targetClerkUserId) return { status: "error", message: "Choose a cook." };
+
+    try {
+      const { householdId, clerkUserId } = await requireHouseholdRole("owner");
+      const result = await transferHouseholdOwnership({ householdId, clerkUserId, targetClerkUserId });
+      if (result.status !== "transferred") return { status: "error", message: result.message };
+      revalidateAll(["/", "/settings", "/settings/members"]);
+      return { status: "success", message: result.message };
+    } catch (error) {
+      return toErrorState(error, "Unable to transfer ownership.");
+    }
+  },
+);
+
+export const leaveKitchenAction = withActionLogging(
+  "action.leave_kitchen",
+  async (_: ActionState, formData: FormData): Promise<ActionState> => {
+    try {
+      const { householdId, clerkUserId } = await requireHouseholdContext();
+      // A page left open from an earlier kitchen must not make them leave the current one.
+      if (String(formData.get("householdId") ?? "") !== householdId) {
+        return { status: "error", message: "You're no longer in that kitchen. Refresh the page." };
+      }
+      const result = await leaveHousehold({ householdId, clerkUserId });
+      if (result.status !== "left") return { status: "error", message: result.message };
+      revalidateAll(["/"]);
+      return { status: "success", message: result.message, data: { redirectTo: "/" } };
+    } catch (error) {
+      return toErrorState(error, "Unable to leave this kitchen.");
+    }
+  },
+);
+
+export const removeKitchenCookAction = withActionLogging(
+  "action.remove_kitchen_cook",
+  async (_: ActionState, formData: FormData): Promise<ActionState> => {
+    const targetClerkUserId = String(formData.get("clerkUserId") ?? "").trim();
+    if (!targetClerkUserId) return { status: "error", message: "Choose a cook." };
+
+    try {
+      const { householdId, clerkUserId } = await requireHouseholdRole("owner");
+      const result = await removeHouseholdMember({ householdId, clerkUserId, targetClerkUserId });
+      if (result.status !== "removed") return { status: "error", message: result.message };
+      revalidateAll(["/", "/settings/members"]);
+      return { status: "success", message: result.message };
+    } catch (error) {
+      return toErrorState(error, "Unable to remove this cook.");
+    }
+  },
 );
 
 export const createShoppingCartAction = withActionLogging(

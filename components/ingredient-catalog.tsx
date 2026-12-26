@@ -1,11 +1,13 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
+import { useCombobox } from "@/components/use-combobox";
+import { cn } from "@/lib/utils";
 import { mergeCanonicalIngredientsAction, removeUnusedProvisionalIngredientsAction, reparentCanonicalIngredientAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 import type { CanonicalIngredientOption, IngredientCatalogItemView, IngredientCatalogPageView } from "@/types/view-models";
@@ -21,7 +23,7 @@ function notify(result: ActionState) {
 export function IngredientCatalog({ catalog, recipeId }: { catalog: IngredientCatalogPageView; recipeId?: string }) {
   const router = useRouter();
   const [query, setQuery] = useState(catalog.query);
-  const [cleanupState, cleanup] = useActionState(removeUnusedProvisionalIngredientsAction, idle);
+  const [cleanupState, cleanup] = useSafeActionState(removeUnusedProvisionalIngredientsAction, idle);
   useActionResult(cleanupState, notify);
   const navigate = (page: number) => {
     const params = new URLSearchParams();
@@ -37,7 +39,7 @@ export function IngredientCatalog({ catalog, recipeId }: { catalog: IngredientCa
   </div>;
 }
 function CatalogRow({ item }: { item: IngredientCatalogItemView }) {
-  const [mergeState, merge] = useActionState(mergeCanonicalIngredientsAction, idle); const [parentState, reparent] = useActionState(reparentCanonicalIngredientAction, idle);
+  const [mergeState, merge] = useSafeActionState(mergeCanonicalIngredientsAction, idle); const [parentState, reparent] = useSafeActionState(reparentCanonicalIngredientAction, idle);
   const [open, setOpen] = useState(false);
   const [familyQuery, setFamilyQuery] = useState(item.parentDisplayName ?? "");
   const [familyOptions, setFamilyOptions] = useState<CanonicalIngredientOption[]>([]);
@@ -45,6 +47,20 @@ function CatalogRow({ item }: { item: IngredientCatalogItemView }) {
   const [mergeQuery, setMergeQuery] = useState("");
   const [mergeOptions, setMergeOptions] = useState<CanonicalIngredientOption[]>([]);
   const [mergeTargetId, setMergeTargetId] = useState("");
+  const familyCombobox = useCombobox({
+    options: familyOptions,
+    getOptionId: (option) => option.canonicalIngredientId,
+    onSelect: (family) => { setParentCanonicalIngredientId(family.canonicalIngredientId); setFamilyQuery(family.displayName); },
+    label: "Families",
+    closeOnBlur: false,
+  });
+  const mergeCombobox = useCombobox({
+    options: mergeOptions,
+    getOptionId: (option) => option.canonicalIngredientId,
+    onSelect: (entry) => { setMergeTargetId(entry.canonicalIngredientId); setMergeQuery(entry.displayName); },
+    label: "Ingredients",
+    closeOnBlur: false,
+  });
   useActionResult(mergeState, (result) => { notify(result); if (result.status === "success") setOpen(false); });
   useActionResult(parentState, notify);
   useEffect(() => {
@@ -76,6 +92,6 @@ function CatalogRow({ item }: { item: IngredientCatalogItemView }) {
     return () => { controller.abort(); window.clearTimeout(timeout); };
   }, [item.canonicalIngredientId, mergeQuery]);
   return <div className="flex items-start justify-between gap-3 p-4"><div><p className="font-medium">{item.displayName} {item.catalogStatus === "provisional" ? <span className="text-xs text-amber-700">provisional</span> : null}</p><p className="text-xs text-muted-foreground">{item.parentDisplayName ? `Family: ${item.parentDisplayName}` : "No family"} · {item.usageCount} recipe uses{item.aliases.length ? ` · aliases: ${item.aliases.join(", ")}` : ""}</p></div><Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>Edit</Button>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[88vh] overflow-y-auto"><DialogHeader><DialogTitle>Edit {item.displayName}</DialogTitle><DialogDescription>Assign a family or merge this duplicate into another ingredient.</DialogDescription></DialogHeader><div className="mt-4 space-y-6">{item.ingredientKind !== "family" ? <form action={reparent} className="space-y-2"><input type="hidden" name="canonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="parentCanonicalIngredientId" value={parentCanonicalIngredientId} /><p className="text-sm font-medium">Family</p><div className="flex gap-2"><Input value={familyQuery} onChange={(event) => { setFamilyQuery(event.target.value); setParentCanonicalIngredientId(""); }} placeholder="Search a family" aria-label="Family" /><Button size="sm" variant="outline" disabled={Boolean(familyQuery.trim()) && !parentCanonicalIngredientId}>Save family</Button></div>{familyOptions.length ? <div className="rounded border">{familyOptions.map((family) => <button key={family.canonicalIngredientId} type="button" onClick={() => { setParentCanonicalIngredientId(family.canonicalIngredientId); setFamilyQuery(family.displayName); setFamilyOptions([]); }} className="block w-full px-3 py-2 text-left text-sm hover:bg-secondary">{family.displayName}</button>)}</div> : null}<button type="button" onClick={() => { setParentCanonicalIngredientId(""); setFamilyQuery(""); }} className="text-xs text-muted-foreground underline">Remove family</button></form> : null}<form action={merge} onSubmit={(event) => { if (!window.confirm(`Merge ${item.displayName} into ${mergeQuery}? This cannot be undone.`)) event.preventDefault(); }} className="space-y-2 border-t border-border pt-5"><input type="hidden" name="sourceCanonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="targetCanonicalIngredientId" value={mergeTargetId} /><p className="text-sm font-medium">Merge into</p><div className="flex gap-2"><Input value={mergeQuery} onChange={(event) => { setMergeQuery(event.target.value); setMergeTargetId(""); }} placeholder="Search an ingredient" aria-label="Merge into" /><Button size="sm" variant="outline" disabled={!mergeTargetId}>Merge</Button></div>{mergeOptions.length ? <div className="rounded border">{mergeOptions.map((entry) => <button key={entry.canonicalIngredientId} type="button" onClick={() => { setMergeTargetId(entry.canonicalIngredientId); setMergeQuery(entry.displayName); setMergeOptions([]); }} className="block w-full px-3 py-2 text-left text-sm hover:bg-secondary">{entry.displayName}{entry.parentDisplayName ? ` · ${entry.parentDisplayName}` : ""}</button>)}</div> : null}</form></div></DialogContent></Dialog>
+    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[88vh] overflow-y-auto"><DialogHeader><DialogTitle>Edit {item.displayName}</DialogTitle><DialogDescription>Assign a family or merge this duplicate into another ingredient.</DialogDescription></DialogHeader><div className="mt-4 space-y-6">{item.ingredientKind !== "family" ? <form action={reparent} className="space-y-2"><input type="hidden" name="canonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="parentCanonicalIngredientId" value={parentCanonicalIngredientId} /><p className="text-sm font-medium">Family</p><div className="flex gap-2"><Input value={familyQuery} onChange={(event) => { setFamilyQuery(event.target.value); setParentCanonicalIngredientId(""); }} placeholder="Search a family" aria-label="Family" {...familyCombobox.inputProps} /><Button size="sm" variant="outline" disabled={Boolean(familyQuery.trim()) && !parentCanonicalIngredientId}>Save family</Button></div>{familyCombobox.isOpen && familyOptions.length ? <div {...familyCombobox.listProps} className="rounded border">{familyOptions.map((family, index) => <button key={family.canonicalIngredientId} type="button" {...familyCombobox.getOptionProps(index)} className={cn("block w-full px-3 py-2 text-left text-sm hover:bg-secondary", index === familyCombobox.activeIndex && "bg-secondary")}>{family.displayName}</button>)}</div> : null}<button type="button" onClick={() => { setParentCanonicalIngredientId(""); setFamilyQuery(""); }} className="text-xs text-muted-foreground underline">Remove family</button></form> : null}<form action={merge} onSubmit={(event) => { if (!window.confirm(`Merge ${item.displayName} into ${mergeQuery}? This cannot be undone.`)) event.preventDefault(); }} className="space-y-2 border-t border-border pt-5"><input type="hidden" name="sourceCanonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="targetCanonicalIngredientId" value={mergeTargetId} /><p className="text-sm font-medium">Merge into</p><div className="flex gap-2"><Input value={mergeQuery} onChange={(event) => { setMergeQuery(event.target.value); setMergeTargetId(""); }} placeholder="Search an ingredient" aria-label="Merge into" {...mergeCombobox.inputProps} /><Button size="sm" variant="outline" disabled={!mergeTargetId}>Merge</Button></div>{mergeCombobox.isOpen && mergeOptions.length ? <div {...mergeCombobox.listProps} className="rounded border">{mergeOptions.map((entry, index) => <button key={entry.canonicalIngredientId} type="button" {...mergeCombobox.getOptionProps(index)} className={cn("block w-full px-3 py-2 text-left text-sm hover:bg-secondary", index === mergeCombobox.activeIndex && "bg-secondary")}>{entry.displayName}{entry.parentDisplayName ? ` · ${entry.parentDisplayName}` : ""}</button>)}</div> : null}</form></div></DialogContent></Dialog>
   </div>;
 }
