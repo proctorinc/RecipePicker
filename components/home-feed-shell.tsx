@@ -23,7 +23,13 @@ import {
   restoreFeed,
   takeHistoryVisit,
 } from "@/lib/feed-cache";
-import { fetchFeedPage, refreshFeedCards } from "@/lib/feed-client";
+import {
+  fetchFeedCards,
+  fetchFeedPage,
+  refreshFeedCards,
+  replaceFeedCards,
+  selectCardsToRefresh,
+} from "@/lib/feed-client";
 import {
   appendFeedFilters,
   defaultFeedFilters,
@@ -36,6 +42,7 @@ import type { FeedPinsPage } from "@/types/view-models";
 const SEARCH_DEBOUNCE_MS = 350;
 
 type FeedView = { query: string; filters: FeedFiltersValue; page: FeedPinsPage };
+type RestoredCards = { cacheKey: string; page: FeedPinsPage; freshIds: Set<string>; scrollY: number };
 
 type HomeFeedShellProps = {
   householdId: string;
@@ -67,6 +74,7 @@ export function HomeFeedShell({
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [failedSearch, setFailedSearch] = useState<Pick<FeedView, "query" | "filters"> | null>(null);
+  const [restoredCards, setRestoredCards] = useState<RestoredCards | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<number | null>(null);
   const appliedPageRef = useRef<FeedPinsPage | null>(null);
@@ -141,12 +149,40 @@ export function HomeFeedShell({
       pendingScrollRef.current = restored.scrollY;
       const page = urlKey === serverKey ? refreshFeedCards(restored.page, initialPage) : restored.page;
       showView({ query, filters, page });
+      if (initialPage.generatedAt > restored.page.generatedAt) {
+        const freshIds = new Set(urlKey === serverKey ? initialPage.items.map((item) => item.recipeId) : []);
+        setRestoredCards({ cacheKey: urlKey, page, freshIds, scrollY: restored.scrollY });
+      }
     } else if (urlKey !== serverKey) {
       setInputValue(query);
       setActiveFilters(filters);
       void search(query, filters);
     }
   }, [cacheKey, householdId, initialFilters, initialPage, initialQuery, search, showView, tagId]);
+
+  // After going back, the server's first page rarely holds the recipe that was
+  // just opened or edited, so the cards around it are fetched once by id.
+  useEffect(() => {
+    if (!restoredCards) return;
+    const { page, freshIds, scrollY } = restoredCards;
+    const recipeIds = selectCardsToRefresh(page.items, freshIds, scrollY / document.documentElement.scrollHeight);
+    if (recipeIds.length === 0) return;
+
+    const controller = new AbortController();
+    fetchFeedCards(recipeIds, controller.signal)
+      .then((cards) => {
+        if (controller.signal.aborted) return;
+        setView((current) => {
+          if (getFeedCacheKey({ householdId, tagId, ...current }) !== restoredCards.cacheKey) return current;
+          const nextPage = replaceFeedCards(current.page, recipeIds, cards);
+          return nextPage === current.page ? current : { ...current, page: nextPage };
+        });
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) console.error("Unable to refresh the restored recipes.", error);
+      });
+    return () => controller.abort();
+  }, [householdId, restoredCards, tagId]);
 
   useEffect(() => {
     cacheFeedPage(cacheKey, view.page);

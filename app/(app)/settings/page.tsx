@@ -128,15 +128,15 @@ export default async function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 lg:grid-cols-2">
-          {canManageIntegrations ? (
-            <OverviewItem
-              title="My Kitchen"
-              description="Update kitchen details and invite cooks"
-              href="/settings/members"
-              ctaLabel="View"
-              emphasized={true}
-            />
-          ) : null}
+          <OverviewItem
+            title="My Kitchen"
+            description={canManageIntegrations
+              ? "Update kitchen details and manage cooks"
+              : "See who cooks here or leave the kitchen"}
+            href="/settings/members"
+            ctaLabel="View"
+            emphasized={true}
+          />
           {overviewItems.length > 0 &&
             overviewItems.map((item) => (
               <OverviewItem

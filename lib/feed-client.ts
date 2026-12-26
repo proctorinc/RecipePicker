@@ -1,5 +1,8 @@
 import { appendFeedFilters, type FeedFilters } from "@/lib/feed-filters";
-import type { FeedPinsPage } from "@/types/view-models";
+import type { FeedPinCard, FeedPinsPage } from "@/types/view-models";
+
+/** One request, about a screenful each way of where the reader was. */
+export const MAX_REFRESHED_FEED_CARDS = 48;
 
 export async function fetchFeedPage({ query, filters, tagId, cursor, signal }: {
   query: string;
@@ -43,4 +46,41 @@ export function refreshFeedCards(current: FeedPinsPage, fresh: FeedPinsPage): Fe
     .map((item) => freshById.get(item.recipeId) ?? item);
   const refreshed = { ...current, items, generatedAt: fresh.generatedAt };
   return current.hasMore ? refreshed : { ...appendFeedPage(refreshed, fresh), generatedAt: fresh.generatedAt };
+}
+
+export async function fetchFeedCards(recipeIds: string[], signal: AbortSignal): Promise<FeedPinCard[]> {
+  const params = new URLSearchParams({ recipeIds: recipeIds.join(",") });
+  const response = await fetch(`/api/feed?${params.toString()}`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`Feed card request failed with status ${response.status}`);
+  return ((await response.json()) as { items: FeedPinCard[] }).items;
+}
+
+/**
+ * The cards nearest to where the reader was, given as a fraction of the feed,
+ * without those the server just sent. The recipe they opened is among them.
+ */
+export function selectCardsToRefresh(items: FeedPinCard[], freshIds: ReadonlySet<string>, position: number) {
+  const center = Math.round(Math.min(Math.max(position, 0), 1) * items.length);
+  const start = Math.max(0, Math.min(center - MAX_REFRESHED_FEED_CARDS / 2, items.length - MAX_REFRESHED_FEED_CARDS));
+  return items
+    .slice(start, start + MAX_REFRESHED_FEED_CARDS)
+    .map((item) => item.recipeId)
+    .filter((recipeId) => !freshIds.has(recipeId));
+}
+
+/** Updates the requested cards in place and drops those that no longer exist. */
+export function replaceFeedCards(page: FeedPinsPage, requestedIds: string[], cards: FeedPinCard[]): FeedPinsPage {
+  const requested = new Set(requestedIds);
+  const cardById = new Map(cards.map((card) => [card.recipeId, card]));
+  let hasChanges = false;
+  const items = page.items.flatMap((item) => {
+    if (!requested.has(item.recipeId)) return [item];
+    const card = cardById.get(item.recipeId);
+    // Cards fetched by id do not know which search found them.
+    const next = card && { ...card, searchMatches: item.searchMatches };
+    if (next && JSON.stringify(next) === JSON.stringify(item)) return [item];
+    hasChanges = true;
+    return next ? [next] : [];
+  });
+  return hasChanges ? { ...page, items } : page;
 }

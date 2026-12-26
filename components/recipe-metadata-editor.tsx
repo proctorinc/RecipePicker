@@ -2,7 +2,6 @@
 
 import {
   createContext,
-  useActionState,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,7 +13,8 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { useActionResult } from "@/components/use-action-result";
+import { useCombobox } from "@/components/use-combobox";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { RecipeDescription } from "@/components/recipe-description";
 import {
   Dialog,
@@ -87,7 +87,7 @@ export function RecipeMetadataEditor({
   const [hasContentChanges, setHasContentChanges] = useState(false);
   const [contentResetVersion, setContentResetVersion] = useState(0);
   const [saveChoiceOpen, setSaveChoiceOpen] = useState(false);
-  const [state, formAction, pending] = useActionState(
+  const [state, formAction, pending] = useSafeActionState(
     saveRecipeMetadataAction,
     initialActionState,
   );
@@ -297,7 +297,7 @@ function RecipeTags({
   const [input, setInput] = useState("");
   const [isAdding, setIsAdding] = useState(false);
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  const [state, saveTags, pending] = useActionState(
+  const [state, saveTags, pending] = useSafeActionState(
     saveRecipeTagsAction,
     initialActionState,
   );
@@ -310,6 +310,13 @@ function RecipeTags({
         tag.name.toLocaleLowerCase().includes(input.trim().toLocaleLowerCase()),
     )
     .slice(0, TAG_SUGGESTION_LIMIT);
+  const combobox = useCombobox({
+    options: suggestions,
+    getOptionId: (tag) => tag.tagId,
+    onSelect: (tag) => addTag(tag.name),
+    label: "Existing tags",
+    closeOnBlur: false,
+  });
 
   useEffect(() => {
     setTags(uniqueTagNames(initialTags));
@@ -388,7 +395,11 @@ function RecipeTags({
         <button
           type="button"
           disabled={pending}
-          onClick={() => setIsAdding((open) => !open)}
+          onClick={() => {
+            setIsAdding((open) => !open);
+            // Suggestions show right away, before anything is typed.
+            combobox.open();
+          }}
           className="inline-flex items-center justify-center gap-1 rounded-full border border-dashed border-border px-3 py-1 text-xs font-medium text-muted-foreground transition hover:bg-secondary hover:text-foreground"
           aria-label="Add tag"
         >
@@ -419,26 +430,32 @@ function RecipeTags({
           >
             <Input
               autoFocus
+              {...combobox.inputProps}
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === ",") {
                   event.preventDefault();
                   addTag(input);
+                } else if (!pending) {
+                  combobox.inputProps.onKeyDown(event);
                 }
               }}
               placeholder="Add a tag"
               aria-label="Tag name"
             />
-            {suggestions.length > 0 ? (
-              <div className="flex flex-wrap gap-2" aria-label="Existing tags">
-                {suggestions.map((tag) => (
+            {suggestions.length > 0 ? combobox.isOpen ? (
+              <div {...combobox.listProps} className="flex flex-wrap gap-2">
+                {suggestions.map((tag, index) => (
                   <button
                     key={tag.tagId}
                     type="button"
                     disabled={pending}
-                    className="inline-flex items-center gap-1 rounded-full border border-transparent bg-muted-foreground/75 px-2.5 py-1 font-[family-name:var(--font-serif)] text-xs font-medium italic tracking-wide text-background/90 transition hover:bg-muted-foreground/85 hover:text-background disabled:pointer-events-none disabled:opacity-50"
-                    onClick={() => addTag(tag.name)}
+                    {...combobox.getOptionProps(index)}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border border-transparent bg-muted-foreground/75 px-2.5 py-1 font-[family-name:var(--font-serif)] text-xs font-medium italic tracking-wide text-background/90 transition hover:bg-muted-foreground/85 hover:text-background disabled:pointer-events-none disabled:opacity-50",
+                      index === combobox.activeIndex && "bg-foreground text-background",
+                    )}
                   >
                     <Icon
                       icon={
@@ -459,7 +476,7 @@ function RecipeTags({
                   </button>
                 ))}
               </div>
-            ) : input.trim() ? (
+            ) : null : input.trim() ? (
               <p className="text-sm text-muted-foreground">
                 No existing tags match this search.
               </p>

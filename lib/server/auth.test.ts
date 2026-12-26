@@ -2,12 +2,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockAuth, mockCurrentUser } = vi.hoisted(() => ({ mockAuth: vi.fn(), mockCurrentUser: vi.fn() }));
 vi.mock("@clerk/nextjs/server", () => ({ auth: mockAuth, currentUser: mockCurrentUser }));
 
-import { getHouseholdInvitePreview, joinHouseholdWithInvite, requireHouseholdContext } from "@/lib/server/auth";
+import {
+  getHouseholdInvitePreview,
+  joinHouseholdWithInvite,
+  leaveHousehold,
+  removeHouseholdMember,
+  requireHouseholdContext,
+  transferHouseholdOwnership,
+} from "@/lib/server/auth";
 import { openDatabase } from "@/lib/server/database";
 import { householdBoards, householdInvites, householdMembers, households } from "@/lib/server/db";
 
@@ -145,5 +153,157 @@ describe("joining a kitchen", () => {
     }
     expect(await membershipsOf("guest")).toEqual([{ householdId: "shared", role: "owner" }]);
     expect((await inviteRow("token"))?.consumedAt).toBeNull();
+
+    const preview = await getHouseholdInvitePreview({ inviteToken: "token", clerkUserId: "guest" });
+    expect(preview).toMatchObject({ message: expect.stringContaining("Transfer ownership to one of them in Settings") });
+    await transferHouseholdOwnership({ householdId: "shared", clerkUserId: "guest", targetClerkUserId: "friend" });
+    expect(await joinHouseholdWithInvite({ inviteToken: "token", clerkUserId: "guest" })).toMatchObject({ status: "joined" });
+  });
+});
+
+const rolesIn = (householdId: string) => withDb(async (db) => Object.fromEntries(
+  (await db.query.householdMembers.findMany({ where: (table, { eq }) => eq(table.householdId, householdId) }))
+    .map((row) => [row.clerkUserId, row.role]),
+));
+
+describe("transferring ownership", () => {
+  const transfer = (clerkUserId: string, targetClerkUserId: string) =>
+    transferHouseholdOwnership({ householdId: "home", clerkUserId, targetClerkUserId });
+
+  it("swaps the two roles and leaves other cooks alone", async () => {
+    await addKitchen("home", [["ann", "owner"], ["bob", "member"], ["cat", "member"]]);
+
+    expect(await transfer("ann", "bob")).toMatchObject({ status: "transferred" });
+    expect(await rolesIn("home")).toEqual({ ann: "member", bob: "owner", cat: "member" });
+  });
+
+  it("changes nothing when it is not allowed", async () => {
+    const roles = { ann: "owner", bob: "member", olive: "owner", away: "member" } as const;
+    await addKitchen("elsewhere", [["away", "member"], ["stranger", "owner"]]);
+    await addKitchen("home", Object.entries(roles));
+    await withDb((db) => db.update(householdMembers).set({ joinedAt: "2025-01-01T00:00:00.000Z" })
+      .where(eq(householdMembers.householdId, "elsewhere")).run() as Promise<unknown>);
+
+    expect(await transfer("bob", "ann")).toMatchObject({ status: "not_owner" });
+    expect(await transfer("stranger", "bob")).toMatchObject({ status: "not_owner" });
+    expect(await transfer("ann", "ann")).toMatchObject({ status: "target_is_self" });
+    expect(await transfer("ann", "stranger")).toMatchObject({ status: "target_not_member" });
+    expect(await transfer("ann", "olive")).toMatchObject({ status: "target_already_owner" });
+    expect(await transfer("ann", "away")).toMatchObject({ status: "target_inactive" });
+    expect(await rolesIn("home")).toEqual(roles);
+  });
+
+  it("ends with one owner when two transfers race", async () => {
+    await addKitchen("home", [["ann", "owner"], ["bob", "member"], ["cat", "member"]]);
+
+    const results = await Promise.all([transfer("ann", "bob"), transfer("ann", "cat")]);
+
+    expect(results.map((result) => result.status).sort()).toEqual(["not_owner", "transferred"]);
+    expect(Object.values(await rolesIn("home")).filter((role) => role === "owner")).toHaveLength(1);
+  });
+
+  it("never hands the kitchen to someone who is leaving", async () => {
+    await addKitchen("home", [["ann", "owner"], ["bob", "member"]]);
+
+    const [left, transferred] = await Promise.all([
+      leaveHousehold({ householdId: "home", clerkUserId: "bob" }),
+      transfer("ann", "bob"),
+    ]);
+
+    expect([left.status, transferred.status]).toEqual(["left", "target_not_member"]);
+    expect(await rolesIn("home")).toEqual({ ann: "owner" });
+  });
+});
+
+describe("leaving a kitchen", () => {
+  const leave = (clerkUserId: string) => leaveHousehold({ householdId: "home", clerkUserId });
+
+  it("lets members and extra owners leave", async () => {
+    await addKitchen("home", [["ann", "owner"], ["olive", "owner"], ["bob", "member"]]);
+
+    expect(await leave("bob")).toMatchObject({ status: "left" });
+    expect(await leave("ann")).toMatchObject({ status: "left" });
+    expect(await rolesIn("home")).toEqual({ olive: "owner" });
+    expect(await leave("bob")).toMatchObject({ status: "not_member" });
+  });
+
+  it("explains why a sole owner cannot leave", async () => {
+    await addKitchen("home", [["ann", "owner"], ["bob", "member"]]);
+
+    expect(await leave("ann")).toMatchObject({ status: "must_transfer", message: expect.stringContaining("Make another cook the owner") });
+    await leave("bob");
+    expect(await leave("ann")).toMatchObject({ status: "only_member", message: expect.stringContaining("only person") });
+    expect(await rolesIn("home")).toEqual({ ann: "owner" });
+  });
+
+  it("keeps one owner when both owners leave at once", async () => {
+    await addKitchen("home", [["ann", "owner"], ["olive", "owner"], ["bob", "member"]]);
+
+    const results = await Promise.all([leave("ann"), leave("olive")]);
+
+    expect(results.map((result) => result.status).sort()).toEqual(["left", "must_transfer"]);
+    expect(Object.values(await rolesIn("home")).sort()).toEqual(["member", "owner"]);
+  });
+
+  it("gives a former owner one new kitchen, not the one they handed over", async () => {
+    mockAuth.mockResolvedValue({ userId: "ann" });
+    const { householdId: original } = await requireHouseholdContext();
+    await withDb((db) => db.insert(householdMembers)
+      .values({ householdId: original, clerkUserId: "bob", role: "member", joinedAt: NOW }).run() as Promise<unknown>);
+    await transferHouseholdOwnership({ householdId: original, clerkUserId: "ann", targetClerkUserId: "bob" });
+    await leaveHousehold({ householdId: original, clerkUserId: "ann" });
+
+    const contexts = await Promise.all([requireHouseholdContext(), requireHouseholdContext()]);
+
+    expect(contexts[0].householdId).toBe(contexts[1].householdId);
+    expect(contexts[0]).toMatchObject({ role: "owner" });
+    expect(contexts[0].householdId).not.toBe(original);
+    expect(await kitchenIds()).toHaveLength(2);
+    expect(await rolesIn(original)).toEqual({ bob: "owner" });
+  });
+});
+
+describe("removing a cook", () => {
+  const remove = (clerkUserId: string, targetClerkUserId: string) =>
+    removeHouseholdMember({ householdId: "home", clerkUserId, targetClerkUserId });
+
+  it("removes a member, cancels their unused invites and gives them their own kitchen", async () => {
+    await addKitchen("home", [["ann", "owner"], ["host", "member"]]);
+    await addInvite("theirs", "home");
+
+    expect(await remove("ann", "host")).toMatchObject({ status: "removed" });
+    expect(await rolesIn("home")).toEqual({ ann: "owner" });
+    expect(await inviteRow("theirs")).toBeUndefined();
+
+    mockAuth.mockResolvedValue({ userId: "host" });
+    const next = await requireHouseholdContext();
+    expect(next.role).toBe("owner");
+    expect(next.householdId).not.toBe("home");
+  });
+
+  it("changes nothing when it is not allowed", async () => {
+    const roles = { ann: "owner", olive: "owner", bob: "member", cat: "member" } as const;
+    await addKitchen("home", Object.entries(roles));
+    await addKitchen("elsewhere", [["stranger", "owner"]]);
+
+    expect(await remove("bob", "cat")).toMatchObject({ status: "not_owner" });
+    expect(await remove("stranger", "cat")).toMatchObject({ status: "not_owner" });
+    expect(await remove("ann", "ann")).toMatchObject({ status: "target_is_self" });
+    expect(await remove("ann", "olive")).toMatchObject({ status: "target_is_owner" });
+    expect(await remove("ann", "stranger")).toMatchObject({ status: "target_not_member" });
+    expect(await rolesIn("home")).toEqual(roles);
+    expect(await rolesIn("elsewhere")).toEqual({ stranger: "owner" });
+  });
+
+  it("does not remove someone who just became the owner", async () => {
+    await addKitchen("home", [["ann", "owner"], ["bob", "member"]]);
+
+    const [transferred, removed] = await Promise.all([
+      transferHouseholdOwnership({ householdId: "home", clerkUserId: "ann", targetClerkUserId: "bob" }),
+      remove("ann", "bob"),
+    ]);
+
+    expect([transferred.status, removed.status]).toEqual(["transferred", "not_owner"]);
+    expect(await rolesIn("home")).toEqual({ ann: "member", bob: "owner" });
   });
 });

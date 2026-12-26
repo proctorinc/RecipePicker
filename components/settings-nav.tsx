@@ -6,10 +6,10 @@ import { cn } from "@/lib/utils";
 
 const items = [
   { href: "/settings/profile", label: "My profile" },
+  { href: "/settings/members", label: "Kitchen" },
 ];
 
 const elevatedItems = [
-  { href: "/settings/members", label: "Kitchen" },
   { href: "/settings/recipes", label: "Recipes" },
   { href: "/settings/ingredients", label: "Ingredients" },
   { href: "/settings/ai", label: "AI" },

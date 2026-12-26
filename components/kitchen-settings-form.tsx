@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  useActionState,
   useRef,
   useState,
   useTransition,
@@ -19,7 +18,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { submitWithoutReset, useActionResult } from "@/components/use-action-result";
+import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import {
   updateKitchenNameAction,
   uploadKitchenLogoAction,
@@ -37,7 +36,7 @@ export function KitchenSettingsForm({
   name: string;
   logoUrl: string | null;
 }) {
-  const [state, nameAction, isSavingName] = useActionState(
+  const [state, nameAction, isSavingName] = useSafeActionState(
     updateKitchenNameAction,
     initialState,
   );

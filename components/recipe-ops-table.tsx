@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
 import { toast } from "sonner";
@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { cancelRecipeParseJobAction, resumeRecipeParseJobAction } from "@/lib/actions/operations";
 import { StatusBadge } from "@/components/status-badge";
 import { LocalDateTime } from "@/components/local-date-time";
-import { useActionResult } from "@/components/use-action-result";
+import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { useParseJobUpdates } from "@/components/use-parse-job-updates";
 import { ActivityIndicator } from "@/components/activity-indicator";
 import { Button } from "@/components/ui/button";
@@ -77,9 +77,9 @@ export function RecipeOpsTable({
   const [titleFilter, setTitleFilter] = useState("");
   const [page, setPage] = useState(1);
   const [selectedRecipeIds, setSelectedRecipeIds] = useState<string[]>([]);
-  const [state, formAction] = useActionState(rerunRecipesAction, initialState);
-  const [cancelState, cancelFormAction] = useActionState(cancelRecipeParseJobAction, initialState);
-  const [resumeState, resumeFormAction] = useActionState(resumeRecipeParseJobAction, initialState);
+  const [state, formAction] = useSafeActionState(rerunRecipesAction, initialState);
+  const [cancelState, cancelFormAction] = useSafeActionState(cancelRecipeParseJobAction, initialState);
+  const [resumeState, resumeFormAction] = useSafeActionState(resumeRecipeParseJobAction, initialState);
   const router = useRouter();
   const [isRefreshing, startRefresh] = useTransition();
   const jobs = useParseJobUpdates(initialJobs, () => startRefresh(() => router.refresh()));

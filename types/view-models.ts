@@ -515,7 +515,6 @@ export type RecipeHistoryPageView = {
   previousMonth: string;
   nextMonth: string;
   days: RecipeHistoryDayView[];
-  recipeOptions: RecipeHistoryRecipeOption[];
   selectedRecipe: RecipeHistoryRecipeOption | null;
 };
 

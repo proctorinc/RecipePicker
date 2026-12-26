@@ -14,7 +14,7 @@ Status: `[ ]` open, `[x]` fixed, `[~]` partly fixed, `[-]` deliberately not done
 
 ## B. Accounts, security and public pages
 - [x] B1 Owner who opens their own invite is demoted, leaving the kitchen ownerless
-- [~] B2 Joining a kitchen is not atomic, one invite can be used twice, and a sole owner can abandon their kitchen. Remaining: a blocked sole owner has no in-app way to transfer or leave a kitchen
+- [x] B2 Joining a kitchen is not atomic, one invite can be used twice, and a sole owner can abandon their kitchen. Owners can now transfer ownership and remove cooks, and anyone can leave
 - [x] B3 Opening an invite creates a throwaway kitchen; used or expired invites still show Join
 - [x] B4 Image optimizer is an open proxy, and each card costs two optimizations
 - [x] B5 Signed-out visitors to `/recipe/*` get an error instead of sign-in
@@ -36,7 +36,7 @@ Status: `[ ]` open, `[x]` fixed, `[~]` partly fixed, `[-]` deliberately not done
 - [x] C6 Editing a review's date is ignored; reviews can link to the wrong meal
 - [x] C7 Merging ingredients ignores alternatives and is not atomic
 - [x] C8 Replaced or deleted photos and logos are never removed from storage
-- [~] C9 Publishing can create duplicate or lost Pinterest pins, and re-uploads images. Remaining: a sync that imports a Pin in the moment before it is linked can still leave a duplicate recipe
+- [x] C9 Publishing can create duplicate or lost Pinterest pins, and re-uploads images
 - [x] C10 Photos over about 4.5 MB fail on Vercel
 - [x] C11 Cart check and reorder write one row at a time and lose position
 - [x] C12 Excessive path revalidation
@@ -112,7 +112,7 @@ Status: `[ ]` open, `[x]` fixed, `[~]` partly fixed, `[-]` deliberately not done
 - [x] G13 Review photo forces the camera; a failed submit silently drops the image
 - [x] G14 Failed tag save is not rolled back; duplicate refreshes
 - [x] G15 One page error replaces the whole app shell
-- [~] G16 Smaller control bugs and accessibility gaps. Remaining: comboboxes still have no arrow-key support
+- [x] G16 Smaller control bugs and accessibility gaps
 
 ## Go-live checklist
 
@@ -121,7 +121,7 @@ Status: `[ ]` open, `[x]` fixed, `[~]` partly fixed, `[-]` deliberately not done
 - [ ] After deploying, re-sync `/api/inngest` in Inngest so the new 15-minute schedule replaces the every-minute one.
 - [ ] Confirm the Blob token or store ID (`BLOB_READ_WRITE_TOKEN` or `BLOB_STORE_ID`, or the `RECIPES_` versions) is set in Vercel. Without it, old photos are not cleaned up.
 - [ ] Confirm the Vercel plan allows functions to run for 300 seconds (Inngest route, unchanged) and 30 seconds (AI picker, new).
-- [ ] For each AI provider in use, send one picker message and parse one recipe. The replacement models have not been called with a real key.
+- [ ] For each AI provider in use, send one picker message and parse one recipe. The replacement models have not been called with a working key: OpenAI rejected the development key (401).
 - [ ] Deploy before 2027-01-14, when `gpt-4o-mini` and `gpt-4.1` shut down.
 - [ ] Run a Pinterest sync. Kitchens wrongly marked "reconnect" recover after one successful sync.
 - [ ] Optional: dry-run `npm run remediate:pinterest-sources` and review the output before applying it.

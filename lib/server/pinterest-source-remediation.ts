@@ -139,6 +139,46 @@ function userDataEvidence(recipe: RecipeRow) {
   };
 }
 
+const RECIPE_USER_DATA_COLUMNS = sql`
+  r.recipe_id, r.pin_id, r.created_at, r.title_overridden, r.description_overridden, r.image_url_overridden, r.is_flagged,
+  (SELECT count(*) FROM recipe_tag_memberships m WHERE m.household_id = r.household_id AND m.recipe_id = r.recipe_id) AS tag_membership_count,
+  (SELECT count(*) FROM recipe_folder_memberships m WHERE m.household_id = r.household_id AND m.recipe_id = r.recipe_id AND m.source <> 'pinterest') AS manual_folder_membership_count,
+  (SELECT count(*) FROM household_recipe_reviews v WHERE v.recipe_id = r.recipe_id) AS review_count,
+  (SELECT count(*) FROM household_recipe_events v WHERE v.recipe_id = r.recipe_id) AS event_count,
+  (SELECT count(*) FROM household_recipe_feedback v WHERE v.recipe_id = r.recipe_id) AS feedback_count,
+  (SELECT count(*) FROM household_recipe_extraction_feedback v WHERE v.recipe_id = r.recipe_id) AS extraction_feedback_count`;
+
+const PARSE_FINISH_ALLOWANCE_MS = 10_000;
+
+/**
+ * Whether anyone has used or edited this recipe. Step edits can leave no trace
+ * but a recipe saved well after it was parsed, so that counts as an edit too.
+ */
+export async function isRecipeTouchedByUsers(db: Pick<Database, "get">, recipeId: string) {
+  const recipe = await db.get<RecipeRow & {
+    added_via: string | null;
+    updated_at: string;
+    parsed_at: string | null;
+    user_version_count: number;
+    reviewed_ingredient_count: number;
+  } | undefined>(sql`
+    SELECT ${RECIPE_USER_DATA_COLUMNS}, r.added_via, r.updated_at, i.updated_at AS parsed_at,
+           (SELECT count(*) FROM household_recipe_versions v WHERE v.recipe_id = r.recipe_id AND v.version_number > 1) AS user_version_count,
+           (SELECT count(*) FROM household_recipe_ingredients g WHERE g.recipe_id = r.recipe_id
+             AND (g.review_disposition <> 'pending' OR g.matched_by = 'manual_entry')) AS reviewed_ingredient_count
+    FROM household_recipes r
+    LEFT JOIN household_recipe_instructions i ON i.recipe_id = r.recipe_id
+    WHERE r.recipe_id = ${recipeId}
+  `);
+  if (!recipe) return false;
+  return recipe.added_via !== null
+    || userDataEvidence(recipe).hasUserManagedData
+    || Number(recipe.user_version_count) > 0
+    || Number(recipe.reviewed_ingredient_count) > 0
+    || (recipe.parsed_at !== null
+      && Date.parse(recipe.updated_at) - Date.parse(recipe.parsed_at) > PARSE_FINISH_ALLOWANCE_MS);
+}
+
 async function countRows(db: Awaited<ReturnType<typeof openDatabase>>["db"], query: ReturnType<typeof sql>) {
   const row = await db.get<{ count: number }>(query);
   return Number(row?.count ?? 0);
@@ -165,15 +205,8 @@ export async function planPinterestSourceRemediation(sqlitePath?: string): Promi
   const { db, sqlite, targetLabel } = await openDatabase(sqlitePath);
   try {
     const rows = await db.all<RecipeRow & PinRow>(sql`
-      SELECT r.recipe_id, r.pin_id, r.created_at, r.title_overridden, r.description_overridden,
-             r.image_url_overridden, r.is_flagged, p.household_id, p.pinterest_pin_id, p.pinterest_board_id,
-             p.link, p.source_url_key,
-             (SELECT count(*) FROM recipe_tag_memberships m WHERE m.recipe_id = r.recipe_id) AS tag_membership_count,
-             (SELECT count(*) FROM recipe_folder_memberships m WHERE m.recipe_id = r.recipe_id AND m.source <> 'pinterest') AS manual_folder_membership_count,
-             (SELECT count(*) FROM household_recipe_reviews v WHERE v.recipe_id = r.recipe_id) AS review_count,
-             (SELECT count(*) FROM household_recipe_events v WHERE v.recipe_id = r.recipe_id) AS event_count,
-             (SELECT count(*) FROM household_recipe_feedback v WHERE v.recipe_id = r.recipe_id) AS feedback_count,
-             (SELECT count(*) FROM household_recipe_extraction_feedback v WHERE v.recipe_id = r.recipe_id) AS extraction_feedback_count
+      SELECT ${RECIPE_USER_DATA_COLUMNS}, p.household_id, p.pinterest_pin_id, p.pinterest_board_id,
+             p.link, p.source_url_key
       FROM household_recipes r
       INNER JOIN household_pins p ON p.pin_id = r.pin_id
       WHERE p.pinterest_pin_id NOT LIKE 'personal:%'
@@ -252,7 +285,8 @@ export async function planPinterestSourceRemediation(sqlitePath?: string): Promi
   }
 }
 
-async function deleteDuplicateData(db: Database, recipeIds: string[], pinIds: string[]) {
+/** Run inside a transaction. */
+export async function deleteDuplicateData(db: Pick<Database, "run">, recipeIds: string[], pinIds: string[]) {
   // Extraction history can belong to the recipe, its pin, or both.
   const owned = sql`(recipe_id IN (${valuesList(recipeIds)}) OR pin_id IN (${valuesList(pinIds)}))`;
   if (recipeIds.length) {

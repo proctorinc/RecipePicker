@@ -1,6 +1,6 @@
 import { put } from "@vercel/blob";
 import { createId } from "@paralleldrive/cuid2";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, isNull, lt, ne } from "drizzle-orm";
 
 import { openDatabase } from "@/lib/server/database";
 import {
@@ -17,10 +17,11 @@ import { logError } from "@/lib/server/logger";
 import { deleteUploadedImage, getBlobCredentials } from "@/lib/server/media";
 import {
   createPinterestPin,
-  getValidPinterestAccessToken,
   parsePinterestScopes,
+  withPinterestAccessToken,
   type PinterestPin,
 } from "@/lib/server/pinterest";
+import { deleteDuplicateData, isRecipeTouchedByUsers } from "@/lib/server/pinterest-source-remediation";
 import { safeFetch } from "@/lib/server/safe-fetch";
 import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES, MAX_UPLOAD_LABEL } from "@/lib/upload-limits";
 import { getPublicRecipeUrl } from "@/lib/public-recipe-url";
@@ -246,22 +247,30 @@ async function publishRecipe({ db, sqlite }: DatabaseHandle, args: {
   if (!imageUrl) throw new UserFacingError("Add a photo to this recipe before publishing it to Pinterest.");
 
   const link = getPublicRecipeUrl(recipe.recipeId);
+  // An earlier attempt may have created the Pin without us hearing back. Once a
+  // sync has imported it, use that Pin instead of making a second one.
+  const importedPinterestPinId = await findImportedPin(db, args.householdId, link);
+  if (importedPinterestPinId) {
+    await linkPublishedPin(sqlite, { ...args, pinterestPinId: importedPinterestPinId });
+    return;
+  }
+
   const image = args.image ?? await loadRecipeImage(null, imageUrl);
-  const accessToken = await getValidPinterestAccessToken(args.householdId);
   const title = recipe.title || recipe.recipeInstructions.title || "Untitled recipe";
   const description = recipe.description || recipe.recipeInstructions.description;
 
   const claim = await claimPublishing(db, { ...args, boardKey: board.boardId, title });
   let publishedPin: PinterestPin;
   try {
-    publishedPin = await createPinterestPin({
+    // Only a 401 is retried, and Pinterest creates nothing when it answers 401.
+    publishedPin = await withPinterestAccessToken(args.householdId, (accessToken) => createPinterestPin({
       boardId: args.boardId,
       title,
       description,
       link,
       imageBase64: image.bytes.toString("base64"),
       contentType: image.contentType,
-    }, accessToken);
+    }, accessToken));
     if (!publishedPin.id) throw new Error("Pinterest did not return an ID for the new Pin.");
   } catch (error) {
     await db.delete(householdPins).where(claim).run();
@@ -270,9 +279,10 @@ async function publishRecipe({ db, sqlite }: DatabaseHandle, args: {
     throw new UserFacingError("Pinterest did not confirm the new Pin. Check your board before trying again.", { cause: error });
   }
 
-  await recordPublishedPin(() => sqlite.transaction(async (tx) => {
-    await tx.update(householdPins).set({
-      pinterestPinId: publishedPin.id,
+  await linkPublishedPin(sqlite, {
+    ...args,
+    pinterestPinId: publishedPin.id,
+    values: {
       boardSectionId: publishedPin.board_section_id ?? null,
       description,
       link: publishedPin.link ?? link,
@@ -283,10 +293,8 @@ async function publishRecipe({ db, sqlite }: DatabaseHandle, args: {
       boardOwnerJson: publishedPin.board_owner ? JSON.stringify(publishedPin.board_owner) : null,
       rawJson: JSON.stringify(publishedPin),
       updatedAt: new Date().toISOString(),
-    }).where(claim).run();
-    await tx.update(householdRecipes).set({ pinId: publishingPinId(recipe.recipeId) })
-      .where(eq(householdRecipes.recipeId, recipe.recipeId)).run();
-  }), publishedPin.id, recipe.recipeId);
+    },
+  });
 }
 
 const publishingPinId = (recipeId: string) => `app:${recipeId}`;
@@ -322,21 +330,76 @@ async function claimPublishing(db: Database, args: {
   throw new UserFacingError("This recipe is already being published. Refresh in a moment to see it.");
 }
 
+/** An imported, still visible Pin that leads to this recipe's public page. */
+async function findImportedPin(db: Database, householdId: string, link: string) {
+  const sourceUrlKey = normalizeRecipeSourceUrl(link);
+  if (!sourceUrlKey) return null;
+  const [row] = await db.select({ pinterestPinId: householdPins.pinterestPinId })
+    .from(householdPins)
+    .innerJoin(householdRecipes, eq(householdRecipes.pinId, householdPins.pinId))
+    .where(and(
+      eq(householdPins.householdId, householdId),
+      eq(householdPins.sourceUrlKey, sourceUrlKey),
+      isNull(householdRecipes.removedAt),
+    ));
+  return row?.pinterestPinId ?? null;
+}
+
+type PublishedPinLink = {
+  householdId: string;
+  recipeId: string;
+  pinterestPinId: string;
+  /** Written to the reserved pin row, unless a sync has imported the Pin already. */
+  values?: Partial<typeof householdPins.$inferInsert>;
+};
+
 /** The Pin is already live here, so a brief database problem is worth retrying. */
-async function recordPublishedPin(save: () => PromiseLike<unknown> | unknown, pinterestPinId: string, recipeId: string) {
+async function linkPublishedPin(sqlite: DatabaseHandle["sqlite"], args: PublishedPinLink) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await save();
-      return;
+      if (await sqlite.transaction((tx) => writePublishedPin(tx as unknown as Database, args))) return;
+      break;
     } catch (error) {
       if (attempt < 3) {
         await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
         continue;
       }
-      logError("recipe.published_pin_not_recorded", error, { target: { recipeId, pinterestPinId } });
+      logError("recipe.published_pin_not_recorded", error, {
+        target: { recipeId: args.recipeId, pinterestPinId: args.pinterestPinId },
+      });
       throw new UserFacingError("The Pin was created on Pinterest, but we could not link it to this recipe. Do not publish it again.", { cause: error });
     }
   }
+  throw new UserFacingError("This recipe is on Pinterest, but a sync added the Pin as a second recipe that has already been used or edited. Both were kept, and this one stays unpublished.");
+}
+
+/**
+ * A sync can import the new Pin before it is linked here. The recipe it made is
+ * dropped if nobody has used it; otherwise both stay and this returns false.
+ */
+async function writePublishedPin(tx: Database, args: PublishedPinLink) {
+  const reservedPinId = publishingPinId(args.recipeId);
+  const [imported] = await tx.select({ pinId: householdPins.pinId, recipeId: householdRecipes.recipeId })
+    .from(householdPins)
+    .leftJoin(householdRecipes, eq(householdRecipes.pinId, householdPins.pinId))
+    .where(and(
+      eq(householdPins.householdId, args.householdId),
+      eq(householdPins.pinterestPinId, args.pinterestPinId),
+      ne(householdPins.pinId, reservedPinId),
+    ));
+  if (imported) {
+    await tx.delete(householdPins).where(eq(householdPins.pinId, reservedPinId)).run();
+    if (imported.recipeId) {
+      if (await isRecipeTouchedByUsers(tx, imported.recipeId)) return false;
+      await deleteDuplicateData(tx, [imported.recipeId], []);
+    }
+  } else {
+    await tx.update(householdPins).set({ ...args.values, pinterestPinId: args.pinterestPinId })
+      .where(eq(householdPins.pinId, reservedPinId)).run();
+  }
+  await tx.update(householdRecipes).set({ pinId: imported?.pinId ?? reservedPinId })
+    .where(eq(householdRecipes.recipeId, args.recipeId)).run();
+  return true;
 }
 
 async function requirePublishableBoard(db: Database, householdId: string, pinterestBoardId: string) {

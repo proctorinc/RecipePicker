@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { cache } from "react";
 
 import { auth, currentUser } from "@clerk/nextjs/server";
-import { and, eq, gt, is, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, is, isNull, ne, sql } from "drizzle-orm";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 
 import { openDatabase } from "@/lib/server/database";
@@ -53,6 +53,18 @@ export type JoinHouseholdResult =
 export type HouseholdInvitePreview =
   | { status: "ready"; householdId: string; householdName: string; expiresAt: string; currentHouseholdName: string | null }
   | Exclude<JoinHouseholdResult, { status: "joined" }>;
+
+export type TransferOwnershipResult =
+  | { status: "transferred"; message: string }
+  | { status: "not_owner" | "target_is_self" | "target_not_member" | "target_already_owner" | "target_inactive"; message: string };
+
+export type LeaveHouseholdResult =
+  | { status: "left"; message: string }
+  | { status: "not_member" | "only_member" | "must_transfer"; message: string };
+
+export type RemoveMemberResult =
+  | { status: "removed"; message: string }
+  | { status: "not_owner" | "target_is_self" | "target_not_member" | "target_is_owner"; message: string };
 
 export const requireHouseholdContext = cache(async function requireHouseholdContext(): Promise<HouseholdContext> {
   const { userId } = await auth();
@@ -118,34 +130,34 @@ async function findActiveMembership(db: Database, clerkUserId: string) {
 
 /**
  * Simultaneous first requests all compute the same kitchen id, so they converge
- * on one kitchen instead of each creating their own.
+ * on one kitchen instead of each creating their own. A kitchen that now belongs
+ * to other cooks is never handed back: the next id in the sequence is used.
  */
 async function createHouseholdForNewUser(db: Database, clerkUserId: string) {
   const user = await currentUser();
   const now = new Date().toISOString();
-  let householdId = `kitchen_${crypto.createHash("sha256").update(clerkUserId).digest("hex").slice(0, 32)}`;
   const household = {
     name: buildHouseholdName(user?.firstName ?? user?.username ?? null),
     createdAt: now,
     updatedAt: now,
   };
 
-  let created = await db.insert(households)
-    .values({ householdId, ...household })
-    .onConflictDoNothing()
-    .returning();
-
-  if (created.length === 0) {
-    const existingMember = await db.query.householdMembers.findFirst({
-      where: (table, { and, eq, ne }) => and(eq(table.householdId, householdId), ne(table.clerkUserId, clerkUserId)),
+  let householdId: string;
+  let wasCreated: boolean;
+  for (let attempt = 0; ; attempt += 1) {
+    const candidateId = buildHouseholdId(clerkUserId, attempt);
+    const created = await db.insert(households)
+      .values({ householdId: candidateId, ...household })
+      .onConflictDoNothing()
+      .returning();
+    const otherMember = created.length > 0 ? undefined : await db.query.householdMembers.findFirst({
+      where: (table, { and, eq, ne }) => and(eq(table.householdId, candidateId), ne(table.clerkUserId, clerkUserId)),
       columns: { membershipId: true },
     });
-    if (existingMember) {
-      // Their original kitchen now belongs to other cooks, so it must not be handed back.
-      householdId = crypto.randomUUID();
-      created = await db.insert(households)
-        .values({ householdId, ...household })
-        .returning();
+    if (!otherMember) {
+      householdId = candidateId;
+      wasCreated = created.length > 0;
+      break;
     }
   }
 
@@ -154,9 +166,14 @@ async function createHouseholdForNewUser(db: Database, clerkUserId: string) {
     .onConflictDoNothing()
     .run();
 
-  if (created.length > 0) {
+  if (wasCreated) {
     logAudit("household.auto_created", { target: { householdId } });
   }
+}
+
+function buildHouseholdId(clerkUserId: string, attempt: number) {
+  const seed = attempt === 0 ? clerkUserId : `${clerkUserId}:${attempt}`;
+  return `kitchen_${crypto.createHash("sha256").update(seed).digest("hex").slice(0, 32)}`;
 }
 
 /** Shows what joining would do, without changing anything or creating a kitchen. */
@@ -223,6 +240,167 @@ export async function joinHouseholdWithInvite(args: {
   }
 }
 
+/** Makes another cook the owner. The current owner stays in the kitchen as a member. */
+export async function transferHouseholdOwnership(args: {
+  householdId: string;
+  clerkUserId: string;
+  targetClerkUserId: string;
+}): Promise<TransferOwnershipResult> {
+  const { householdId, clerkUserId, targetClerkUserId } = args;
+  if (targetClerkUserId === clerkUserId) {
+    return { status: "target_is_self", message: "Choose another cook to make the owner." };
+  }
+
+  const { sqlite } = await openDatabase();
+  try {
+    const result = await sqlite.transaction(async (transaction): Promise<TransferOwnershipResult> => {
+      const tx = transaction as unknown as Database;
+      if (await findRole(tx, householdId, clerkUserId) !== "owner") {
+        return { status: "not_owner", message: "Only an owner can transfer ownership." };
+      }
+      const targetRole = await findRole(tx, householdId, targetClerkUserId);
+      if (!targetRole) return { status: "target_not_member", message: "That person is no longer in this kitchen." };
+      if (targetRole === "owner") return { status: "target_already_owner", message: "That cook is already an owner." };
+      // Someone in several kitchens only ever sees one, so they could not manage this one.
+      if ((await findActiveMembership(tx, targetClerkUserId))?.householdId !== householdId) {
+        return { status: "target_inactive", message: "That cook is using a different kitchen, so they can't become the owner of this one." };
+      }
+
+      const promoted = await tx.update(householdMembers)
+        .set({ role: "owner" })
+        .where(and(
+          eq(householdMembers.householdId, householdId),
+          eq(householdMembers.clerkUserId, targetClerkUserId),
+          ne(householdMembers.role, "owner"),
+          otherOwnerExists(householdId, targetClerkUserId, clerkUserId),
+        ))
+        .returning();
+      const demoted = await tx.update(householdMembers)
+        .set({ role: "member" })
+        .where(and(
+          eq(householdMembers.householdId, householdId),
+          eq(householdMembers.clerkUserId, clerkUserId),
+          eq(householdMembers.role, "owner"),
+          otherOwnerExists(householdId, clerkUserId, targetClerkUserId),
+        ))
+        .returning();
+      // Throwing rolls back both writes.
+      if (promoted.length !== 1 || demoted.length !== 1) throw new Error("Ownership changed during the transfer.");
+      return { status: "transferred", message: "Ownership transferred. You're now a cook in this kitchen." };
+    });
+
+    if (result.status === "transferred") {
+      logAudit("household.ownership_transferred", { target: { householdId, clerkUserId: targetClerkUserId } });
+    }
+    return result;
+  } finally {
+    await sqlite.close();
+  }
+}
+
+/** Their next visit opens another kitchen they belong to, or creates a new one. */
+export async function leaveHousehold(args: { householdId: string; clerkUserId: string }): Promise<LeaveHouseholdResult> {
+  const { householdId, clerkUserId } = args;
+  const { sqlite } = await openDatabase();
+  try {
+    const result = await sqlite.transaction(async (transaction): Promise<LeaveHouseholdResult> => {
+      const tx = transaction as unknown as Database;
+      const left = await tx.delete(householdMembers)
+        .where(and(
+          eq(householdMembers.householdId, householdId),
+          eq(householdMembers.clerkUserId, clerkUserId),
+          sql`EXISTS (SELECT 1 FROM household_members AS other WHERE other.household_id = ${householdId} AND other.clerk_user_id <> ${clerkUserId})`,
+          sql`(${householdMembers.role} <> 'owner' OR ${otherOwnerExists(householdId, clerkUserId)})`,
+        ))
+        .returning();
+      if (left.length > 0) return { status: "left", message: "You left the kitchen." };
+
+      const role = await findRole(tx, householdId, clerkUserId);
+      if (!role) return { status: "not_member", message: "You're no longer in this kitchen." };
+      const otherMember = await tx.query.householdMembers.findFirst({
+        where: (table, { and, eq, ne }) => and(eq(table.householdId, householdId), ne(table.clerkUserId, clerkUserId)),
+        columns: { membershipId: true },
+      });
+      return otherMember
+        ? { status: "must_transfer", message: "You're the only owner. Make another cook the owner before you leave." }
+        : { status: "only_member", message: "You're the only person in this kitchen, so you can't leave. Nobody would be left to own its recipes and settings." };
+    });
+
+    if (result.status === "left") {
+      logAudit("household.member_left", { target: { householdId, clerkUserId } });
+    }
+    return result;
+  } finally {
+    await sqlite.close();
+  }
+}
+
+/** Removes access only. The cook's reviews, meals and recipes stay with the kitchen. */
+export async function removeHouseholdMember(args: {
+  householdId: string;
+  clerkUserId: string;
+  targetClerkUserId: string;
+}): Promise<RemoveMemberResult> {
+  const { householdId, clerkUserId, targetClerkUserId } = args;
+  if (targetClerkUserId === clerkUserId) {
+    return { status: "target_is_self", message: "You can't remove yourself. Leave the kitchen instead." };
+  }
+
+  const { sqlite } = await openDatabase();
+  try {
+    const result = await sqlite.transaction(async (transaction): Promise<RemoveMemberResult> => {
+      const tx = transaction as unknown as Database;
+      const removed = await tx.delete(householdMembers)
+        .where(and(
+          eq(householdMembers.householdId, householdId),
+          eq(householdMembers.clerkUserId, targetClerkUserId),
+          ne(householdMembers.role, "owner"),
+          otherOwnerExists(householdId, targetClerkUserId, clerkUserId),
+        ))
+        .returning();
+      if (removed.length > 0) {
+        // A former owner may still hold an unused link, which would let them straight back in.
+        await tx.delete(householdInvites)
+          .where(and(
+            eq(householdInvites.householdId, householdId),
+            eq(householdInvites.createdByClerkUserId, targetClerkUserId),
+            isNull(householdInvites.consumedAt),
+          ))
+          .run();
+        return { status: "removed", message: "Cook removed from the kitchen." };
+      }
+
+      if (await findRole(tx, householdId, clerkUserId) !== "owner") {
+        return { status: "not_owner", message: "Only an owner can remove a cook." };
+      }
+      return await findRole(tx, householdId, targetClerkUserId)
+        ? { status: "target_is_owner", message: "An owner can't be removed by another owner." }
+        : { status: "target_not_member", message: "That person is no longer in this kitchen." };
+    });
+
+    if (result.status === "removed") {
+      logAudit("household.member_removed", { target: { householdId, clerkUserId: targetClerkUserId } });
+    }
+    return result;
+  } finally {
+    await sqlite.close();
+  }
+}
+
+async function findRole(db: Database, householdId: string, clerkUserId: string) {
+  const membership = await db.query.householdMembers.findFirst({
+    where: (table, { and, eq }) => and(eq(table.householdId, householdId), eq(table.clerkUserId, clerkUserId)),
+    columns: { role: true },
+  });
+  return membership?.role ?? null;
+}
+
+/** SQL condition: someone else owns the kitchen or, when `ownerId` is given, that person does. */
+function otherOwnerExists(householdId: string, clerkUserId: string, ownerId?: string) {
+  const isExpectedOwner = ownerId ? sql` AND other.clerk_user_id = ${ownerId}` : sql``;
+  return sql`EXISTS (SELECT 1 FROM household_members AS other WHERE other.household_id = ${householdId} AND other.role = 'owner' AND other.clerk_user_id <> ${clerkUserId}${isExpectedOwner})`;
+}
+
 async function evaluateInvite(
   db: Database,
   args: { inviteToken: string; clerkUserId: string },
@@ -252,12 +430,16 @@ async function evaluateInvite(
 
   const others = memberships.filter((membership) => membership.householdId !== invite.householdId);
   for (const membership of others) {
-    if (await wouldAbandonHousehold(db, membership)) {
+    const blocker = await findLeaveBlocker(db, membership);
+    if (blocker) {
+      const kitchenName = membership.household.name;
       return {
         preview: {
           status: "sole_owner_blocked",
-          currentHouseholdName: membership.household.name,
-          message: `You're the only owner of ${membership.household.name}, and it still has other cooks, recipes, boards or connections. Joining another kitchen would leave it without an owner.`,
+          currentHouseholdName: kitchenName,
+          message: blocker === "other_cooks"
+            ? `You're the only owner of ${kitchenName}, and it still has other cooks. Transfer ownership to one of them in Settings, under Kitchen, then open this invite again.`
+            : `You're the only person in ${kitchenName}, and it still has recipes, boards or connections. Joining another kitchen would leave it without an owner. To join, first invite someone to it and transfer ownership to them in Settings, under Kitchen.`,
         },
         otherHouseholdIds: [],
       };
@@ -285,24 +467,28 @@ function invalidInvite(reason: "not_found" | "used" | "expired"): Extract<JoinHo
   return { status: "invalid_invite", reason, message: messages[reason] };
 }
 
-/** True when leaving would strand other cooks or saved data in a kitchen nobody owns. */
-async function wouldAbandonHousehold(db: Database, membership: { householdId: string; clerkUserId: string; role: string }) {
+/** Says what leaving would strand in a kitchen nobody owns, or null when leaving is safe. */
+async function findLeaveBlocker(
+  db: Database,
+  membership: { householdId: string; clerkUserId: string; role: string },
+): Promise<"other_cooks" | "saved_data" | null> {
   const { householdId } = membership;
   const members = await db.query.householdMembers.findMany({
     where: (table, { eq }) => eq(table.householdId, householdId),
     columns: { clerkUserId: true, role: true },
   });
   const others = members.filter((member) => member.clerkUserId !== membership.clerkUserId);
-  if (others.some((member) => member.role === "owner")) return false;
-  if (others.length > 0) return membership.role === "owner";
+  if (others.some((member) => member.role === "owner")) return null;
+  if (others.length > 0) return membership.role === "owner" ? "other_cooks" : null;
 
-  return hasRowsForHousehold(db, householdId, [
+  const hasSavedData = await hasRowsForHousehold(db, householdId, [
     householdRecipes,
     householdBoards,
     boardSyncSubscriptions,
     pinterestAccounts,
     householdAiConnections,
   ]);
+  return hasSavedData ? "saved_data" : null;
 }
 
 /** Deletes a kitchen nobody belongs to, but only when no table still refers to it. */

@@ -9,6 +9,7 @@ import {
 import { LocalDateTime } from "@/components/local-date-time";
 import { KitchenSettingsForm } from "@/components/kitchen-settings-form";
 import { KitchenInviteButton } from "@/components/kitchen-invite-button";
+import { MembershipActionButton } from "@/components/membership-action-button";
 import { PendingInviteCook } from "@/components/pending-invite-cook";
 import {
   Table,
@@ -18,54 +19,66 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 import { getHouseholdInviteUrl } from "@/lib/household-invite-url";
-import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
-import { isAuthorizationError } from "@/lib/server/errors";
+import {
+  leaveKitchenAction,
+  removeKitchenCookAction,
+  transferKitchenOwnershipAction,
+} from "@/lib/actions/operations";
+import { getCurrentUserAccess } from "@/lib/server/access";
+import { requireHouseholdContext } from "@/lib/server/auth";
 import { getHouseholdMembersView, getLatestInvite } from "@/lib/server/queries";
-import { notFound } from "next/navigation";
+import type { HouseholdMemberView } from "@/types/view-models";
 
 export const dynamic = "force-dynamic";
 
 export default async function MembersPage() {
-  let settingsAccess: Awaited<ReturnType<typeof requireOwnerOrAdminSettingsAccess>>;
-
-  try {
-    settingsAccess = await requireOwnerOrAdminSettingsAccess();
-  } catch (error) {
-    if (isAuthorizationError(error)) notFound();
-    throw error;
-  }
-
+  const [context, access] = await Promise.all([
+    requireHouseholdContext(),
+    getCurrentUserAccess(),
+  ]);
+  const isOwner = context.role === "owner";
+  // Every cook can open this page to leave, but only managers see kitchen details and invites.
+  const canManageSettings = isOwner || access.isActualAdmin;
   const [members, latestInvite] = await Promise.all([
     getHouseholdMembersView(),
-    getLatestInvite(),
+    canManageSettings ? getLatestInvite() : null,
   ]);
-  const context = settingsAccess.household;
+  const hasOtherOwner = members.some((member) => member.role === "owner" && !member.isCurrentUser);
+  const leaveBlockedReason = members.length <= 1
+    ? "You're the only person in this kitchen, so you can't leave. Nobody would be left to own its recipes and settings."
+    : isOwner && !hasOtherOwner
+      ? "You're the only owner. Make another cook the owner before you leave."
+      : null;
   const inviteUrl = latestInvite
     ? getHouseholdInviteUrl(latestInvite.inviteToken)
     : null;
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardContent className="p-4 sm:p-6">
-          <KitchenSettingsForm
-            name={context.householdName}
-            logoUrl={context.householdLogoUrl}
-          />
-        </CardContent>
-      </Card>
+      {canManageSettings ? (
+        <Card>
+          <CardContent className="p-4 sm:p-6">
+            <KitchenSettingsForm
+              name={context.householdName}
+              logoUrl={context.householdLogoUrl}
+            />
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0">
           <div className="space-y-1.5">
             <CardTitle>Cooks</CardTitle>
             <CardDescription>
-              Can't have too many cooks in this kitchen! Share to add more
-              people to your family
+              {canManageSettings
+                ? "Can't have too many cooks in this kitchen! Share to add more people to your family"
+                : `Everyone who cooks in ${context.householdName}`}
             </CardDescription>
           </div>
-          {context.role === "owner" ? (
+          {isOwner ? (
             <KitchenInviteButton
               kitchenName={context.householdName}
               inviteUrl={inviteUrl}
@@ -96,6 +109,7 @@ export default async function MembersPage() {
                 <p className="mt-2 text-sm text-muted-foreground">
                   Joined <LocalDateTime value={member.joinedAt} />
                 </p>
+                {isOwner ? <CookActions member={member} className="mt-3" /> : null}
               </div>
             ))}
           </div>
@@ -106,6 +120,9 @@ export default async function MembersPage() {
                   <TableHead>User</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Joined</TableHead>
+                  {isOwner ? (
+                    <TableHead><span className="sr-only">Actions</span></TableHead>
+                  ) : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -133,6 +150,11 @@ export default async function MembersPage() {
                       </Badge>
                     </TableCell>
                     <TableCell><LocalDateTime value={member.joinedAt} /></TableCell>
+                    {isOwner ? (
+                      <TableCell>
+                        <CookActions member={member} className="justify-end" />
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 ))}
               </TableBody>
@@ -149,6 +171,55 @@ export default async function MembersPage() {
           ) : null}
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Leave kitchen</CardTitle>
+          <CardDescription>
+            {leaveBlockedReason ??
+              "You'll lose access to this kitchen's recipes, boards and history. Your reviews stay with the kitchen."}
+          </CardDescription>
+        </CardHeader>
+        {leaveBlockedReason ? null : (
+          <CardContent>
+            <MembershipActionButton
+              action={leaveKitchenAction}
+              fields={{ householdId: context.householdId }}
+              confirmMessage={`Leave ${context.householdName}? You'll lose access to its recipes, and you'll need a new invite to come back.`}
+              variant="destructive"
+            >
+              Leave kitchen
+            </MembershipActionButton>
+          </CardContent>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function CookActions({ member, className }: { member: HouseholdMemberView; className?: string }) {
+  if (member.isCurrentUser || member.role === "owner") return null;
+
+  return (
+    <div className={cn("flex flex-wrap items-center gap-2", className)}>
+      <MembershipActionButton
+        action={transferKitchenOwnershipAction}
+        fields={{ clerkUserId: member.clerkUserId }}
+        confirmMessage={`Make ${member.name} the owner? You'll become a cook and won't be able to manage this kitchen's settings, invites or connections.`}
+        variant="outline"
+        size="sm"
+      >
+        Make owner
+      </MembershipActionButton>
+      <MembershipActionButton
+        action={removeKitchenCookAction}
+        fields={{ clerkUserId: member.clerkUserId }}
+        confirmMessage={`Remove ${member.name} from this kitchen? They'll lose access right away. Their reviews and meal history stay.`}
+        variant="ghost"
+        size="sm"
+      >
+        Remove
+      </MembershipActionButton>
     </div>
   );
 }

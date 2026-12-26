@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockJoinHouseholdWithInvite,
+  mockLeaveHousehold,
+  mockRemoveHouseholdMember,
+  mockTransferHouseholdOwnership,
   mockAuth,
   mockGetCurrentUserAccess,
   mockRequireHouseholdContext,
@@ -17,6 +20,9 @@ const {
   mockSendRecipeParseJobRequestedEvent,
 } = vi.hoisted(() => ({
   mockJoinHouseholdWithInvite: vi.fn(),
+  mockLeaveHousehold: vi.fn(),
+  mockRemoveHouseholdMember: vi.fn(),
+  mockTransferHouseholdOwnership: vi.fn(),
   mockAuth: vi.fn(),
   mockGetCurrentUserAccess: vi.fn(),
   mockRequireHouseholdContext: vi.fn(),
@@ -50,6 +56,9 @@ vi.mock("@/lib/server/access", () => ({
 
 vi.mock("@/lib/server/auth", () => ({
   joinHouseholdWithInvite: mockJoinHouseholdWithInvite,
+  leaveHousehold: mockLeaveHousehold,
+  removeHouseholdMember: mockRemoveHouseholdMember,
+  transferHouseholdOwnership: mockTransferHouseholdOwnership,
   requireHouseholdContext: mockRequireHouseholdContext,
   requireHouseholdRole: mockRequireHouseholdRole,
 }));
@@ -108,6 +117,9 @@ import {
   cancelRecipeParseJobAction,
   disconnectAiConnectionAction,
   joinHouseholdInviteAction,
+  leaveKitchenAction,
+  removeKitchenCookAction,
+  transferKitchenOwnershipAction,
   rerunRecipesAction,
   resumeRecipeParseJobAction,
   saveAiConnectionAction,
@@ -440,6 +452,44 @@ describe("joinHouseholdInviteAction", () => {
 
     expect(result).toMatchObject({ status: expected, message: "Message." });
     expect(mockJoinHouseholdWithInvite).toHaveBeenCalledWith({ inviteToken: "token", clerkUserId: "user_123" });
+  });
+});
+
+describe("kitchen membership actions", () => {
+  const idle = { status: "idle" as const, message: "" };
+  const form = (fields: Record<string, string>) => {
+    const formData = new FormData();
+    for (const [name, value] of Object.entries(fields)) formData.set(name, value);
+    return formData;
+  };
+  const context = { householdId: "home", clerkUserId: "ann", role: "owner" };
+
+  it("leaves only the kitchen the page showed, then goes home", async () => {
+    mockRequireHouseholdContext.mockResolvedValue(context);
+    mockLeaveHousehold.mockResolvedValue({ status: "left", message: "Left." });
+
+    expect(await leaveKitchenAction(idle, form({ householdId: "old" }))).toMatchObject({ status: "error" });
+    expect(mockLeaveHousehold).not.toHaveBeenCalled();
+    expect(await leaveKitchenAction(idle, form({ householdId: "home" }))).toMatchObject({ status: "success", data: { redirectTo: "/" } });
+
+    mockLeaveHousehold.mockResolvedValue({ status: "must_transfer", message: "Transfer first." });
+    expect(await leaveKitchenAction(idle, form({ householdId: "home" }))).toEqual({ status: "error", message: "Transfer first." });
+  });
+
+  it.each([
+    ["transfer", transferKitchenOwnershipAction, mockTransferHouseholdOwnership, "transferred"],
+    ["removal", removeKitchenCookAction, mockRemoveHouseholdMember, "removed"],
+  ])("requires an owner for a %s and passes the message through", async (_, action, mock, success) => {
+    mock.mockReset();
+    mockRequireHouseholdRole.mockRejectedValueOnce(new AuthorizationError());
+    expect(await action(idle, form({ clerkUserId: "bob" }))).toMatchObject({ status: "error" });
+    expect(mock).not.toHaveBeenCalled();
+
+    mockRequireHouseholdRole.mockResolvedValue(context);
+    mock.mockResolvedValueOnce({ status: success, message: "Done." }).mockResolvedValueOnce({ status: "target_not_member", message: "Gone." });
+    expect(await action(idle, form({ clerkUserId: "bob" }))).toMatchObject({ status: "success", message: "Done." });
+    expect(await action(idle, form({ clerkUserId: "bob" }))).toEqual({ status: "error", message: "Gone." });
+    expect(mock).toHaveBeenCalledWith({ householdId: "home", clerkUserId: "ann", targetClerkUserId: "bob" });
   });
 });
 
