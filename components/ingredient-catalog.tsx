@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
+import { EmptyNote } from "@/components/settings-panel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
@@ -14,6 +16,12 @@ import type { CanonicalIngredientOption, IngredientCatalogItemView, IngredientCa
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 const idle: ActionState = { status: "idle", message: "" };
+
+const OPTION_LIST_CLASS = "max-h-56 overflow-y-auto rounded-tile border border-input p-1";
+
+function optionClass(isActive: boolean) {
+  return cn("block min-h-11 w-full rounded-tile px-3 py-2 text-left hover:bg-secondary", isActive && "bg-secondary");
+}
 
 function notify(result: ActionState) {
   if (result.status === "success") toast.success(result.message);
@@ -30,14 +38,46 @@ export function IngredientCatalog({ catalog, recipeId }: { catalog: IngredientCa
     if (recipeId) params.set("recipeId", recipeId);
     if (query.trim()) params.set("catalogQuery", query.trim());
     if (page > 1) params.set("catalogPage", String(page));
-    router.push(`/settings/ingredients${params.size ? `?${params.toString()}` : ""}`);
+    // The catalog sits below the review queue, so stay with it instead of jumping to the top.
+    router.push(`/settings/ingredients${params.size ? `?${params.toString()}` : ""}`, { scroll: false });
+    document.getElementById("catalog")?.scrollIntoView();
   };
-  return <div className="space-y-4"><div className="rounded-xl border border-border bg-secondary/20 p-3 text-sm text-muted-foreground"><p>After improving ingredient parsing, <a className="font-medium text-foreground underline" href="/settings/recipes">re-parse your recipes</a>, then remove provisional entries that no longer have uses.</p><form action={cleanup} onSubmit={(event) => { if (!window.confirm("Remove unused provisional ingredients? Confirmed ingredients and anything still used will be kept.")) event.preventDefault(); }} className="mt-2"><Button type="submit" size="sm" variant="outline">Remove unused provisional ingredients</Button></form></div><form onSubmit={(event) => { event.preventDefault(); navigate(1); }} className="flex gap-2"><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search catalog, aliases, or family" aria-label="Search ingredient catalog" /><Button type="submit" variant="outline">Search</Button></form>
-    {catalog.totalCount ? <p className="text-sm text-muted-foreground">Showing {(catalog.page - 1) * catalog.pageSize + 1}-{(catalog.page - 1) * catalog.pageSize + catalog.items.length} of {catalog.totalCount} ingredients</p> : null}
-    <div className="max-h-[30rem] overflow-y-auto rounded-2xl border border-border"><div className="divide-y divide-border">{catalog.items.map((item) => <CatalogRow key={item.canonicalIngredientId} item={item} />)}</div></div>
-    {catalog.totalPages > 1 ? <div className="flex items-center justify-between gap-3"><Button type="button" variant="outline" disabled={catalog.page <= 1} onClick={() => navigate(catalog.page - 1)}>Previous</Button><span className="text-sm text-muted-foreground">Page {catalog.page} of {catalog.totalPages}</span><Button type="button" variant="outline" disabled={catalog.page >= catalog.totalPages} onClick={() => navigate(catalog.page + 1)}>Next</Button></div> : null}
-  </div>;
+  return (
+    <div className="space-y-4">
+      <form onSubmit={(event) => { event.preventDefault(); navigate(1); }} className="flex gap-2">
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Name, alias or family" aria-label="Search ingredient catalog" />
+        <Button type="submit" variant="secondary" className="h-12">Search</Button>
+      </form>
+      {catalog.items.length === 0 ? <EmptyNote>No ingredients found.</EmptyNote> : (
+        <ul className="divide-y divide-border">
+          {catalog.items.map((item) => <CatalogRow key={item.canonicalIngredientId} item={item} />)}
+        </ul>
+      )}
+      {catalog.totalCount ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-[0.9375rem] text-muted-foreground">
+          <p>{(catalog.page - 1) * catalog.pageSize + 1}–{(catalog.page - 1) * catalog.pageSize + catalog.items.length} of {catalog.totalCount}</p>
+          {catalog.totalPages > 1 ? (
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="secondary" disabled={catalog.page <= 1} onClick={() => navigate(catalog.page - 1)}>Previous</Button>
+              <Button type="button" variant="secondary" disabled={catalog.page >= catalog.totalPages} onClick={() => navigate(catalog.page + 1)}>Next</Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <form
+        action={cleanup}
+        onSubmit={(event) => { if (!window.confirm("Remove unused provisional ingredients? Confirmed ingredients and anything still used will be kept.")) event.preventDefault(); }}
+        className="space-y-3 border-t border-border pt-4"
+      >
+        <p className="text-[0.9375rem] text-muted-foreground">
+          <Link className="font-medium text-foreground underline underline-offset-4" href="/settings/recipes">Re-parse your recipes</Link> first, then clear out provisional ingredients nothing uses.
+        </p>
+        <Button type="submit" variant="secondary">Remove unused ingredients</Button>
+      </form>
+    </div>
+  );
 }
+
 function CatalogRow({ item }: { item: IngredientCatalogItemView }) {
   const [mergeState, merge] = useSafeActionState(mergeCanonicalIngredientsAction, idle); const [parentState, reparent] = useSafeActionState(reparentCanonicalIngredientAction, idle);
   const [open, setOpen] = useState(false);
@@ -91,7 +131,70 @@ function CatalogRow({ item }: { item: IngredientCatalogItemView }) {
     }, 200);
     return () => { controller.abort(); window.clearTimeout(timeout); };
   }, [item.canonicalIngredientId, mergeQuery]);
-  return <div className="flex items-start justify-between gap-3 p-4"><div><p className="font-medium">{item.displayName} {item.catalogStatus === "provisional" ? <span className="text-xs text-amber-700">provisional</span> : null}</p><p className="text-xs text-muted-foreground">{item.parentDisplayName ? `Family: ${item.parentDisplayName}` : "No family"} · {item.usageCount} recipe uses{item.aliases.length ? ` · aliases: ${item.aliases.join(", ")}` : ""}</p></div><Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>Edit</Button>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[88vh] overflow-y-auto"><DialogHeader><DialogTitle>Edit {item.displayName}</DialogTitle><DialogDescription>Assign a family or merge this duplicate into another ingredient.</DialogDescription></DialogHeader><div className="mt-4 space-y-6">{item.ingredientKind !== "family" ? <form action={reparent} className="space-y-2"><input type="hidden" name="canonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="parentCanonicalIngredientId" value={parentCanonicalIngredientId} /><p className="text-sm font-medium">Family</p><div className="flex gap-2"><Input value={familyQuery} onChange={(event) => { setFamilyQuery(event.target.value); setParentCanonicalIngredientId(""); }} placeholder="Search a family" aria-label="Family" {...familyCombobox.inputProps} /><Button size="sm" variant="outline" disabled={Boolean(familyQuery.trim()) && !parentCanonicalIngredientId}>Save family</Button></div>{familyCombobox.isOpen && familyOptions.length ? <div {...familyCombobox.listProps} className="rounded border">{familyOptions.map((family, index) => <button key={family.canonicalIngredientId} type="button" {...familyCombobox.getOptionProps(index)} className={cn("block w-full px-3 py-2 text-left text-sm hover:bg-secondary", index === familyCombobox.activeIndex && "bg-secondary")}>{family.displayName}</button>)}</div> : null}<button type="button" onClick={() => { setParentCanonicalIngredientId(""); setFamilyQuery(""); }} className="text-xs text-muted-foreground underline">Remove family</button></form> : null}<form action={merge} onSubmit={(event) => { if (!window.confirm(`Merge ${item.displayName} into ${mergeQuery}? This cannot be undone.`)) event.preventDefault(); }} className="space-y-2 border-t border-border pt-5"><input type="hidden" name="sourceCanonicalIngredientId" value={item.canonicalIngredientId} /><input type="hidden" name="targetCanonicalIngredientId" value={mergeTargetId} /><p className="text-sm font-medium">Merge into</p><div className="flex gap-2"><Input value={mergeQuery} onChange={(event) => { setMergeQuery(event.target.value); setMergeTargetId(""); }} placeholder="Search an ingredient" aria-label="Merge into" {...mergeCombobox.inputProps} /><Button size="sm" variant="outline" disabled={!mergeTargetId}>Merge</Button></div>{mergeCombobox.isOpen && mergeOptions.length ? <div {...mergeCombobox.listProps} className="rounded border">{mergeOptions.map((entry, index) => <button key={entry.canonicalIngredientId} type="button" {...mergeCombobox.getOptionProps(index)} className={cn("block w-full px-3 py-2 text-left text-sm hover:bg-secondary", index === mergeCombobox.activeIndex && "bg-secondary")}>{entry.displayName}{entry.parentDisplayName ? ` · ${entry.parentDisplayName}` : ""}</button>)}</div> : null}</form></div></DialogContent></Dialog>
-  </div>;
+  return (
+    <li className="flex items-center justify-between gap-3 py-3">
+      <div className="min-w-0">
+        <p className="font-semibold">
+          {item.displayName}
+          {item.catalogStatus === "provisional" ? <span className="text-sm font-medium text-warning"> Provisional</span> : null}
+        </p>
+        <p className="text-sm text-muted-foreground">
+          {item.parentDisplayName ? `Family: ${item.parentDisplayName}` : "No family"} · {item.usageCount} {item.usageCount === 1 ? "recipe" : "recipes"}
+          {item.aliases.length ? ` · Also ${item.aliases.join(", ")}` : ""}
+        </p>
+      </div>
+      <Button type="button" variant="secondary" aria-label={`Edit ${item.displayName}`} onClick={() => setOpen(true)}>Edit</Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit {item.displayName}</DialogTitle>
+            <DialogDescription>Put it in a family, or merge it into another ingredient.</DialogDescription>
+          </DialogHeader>
+          <div className="mt-5 space-y-6">
+            {item.ingredientKind !== "family" ? (
+              <form action={reparent} className="space-y-2">
+                <input type="hidden" name="canonicalIngredientId" value={item.canonicalIngredientId} />
+                <input type="hidden" name="parentCanonicalIngredientId" value={parentCanonicalIngredientId} />
+                <p className="font-medium">Family</p>
+                <div className="flex gap-2">
+                  <Input value={familyQuery} onChange={(event) => { setFamilyQuery(event.target.value); setParentCanonicalIngredientId(""); }} placeholder="Search a family" aria-label="Family" {...familyCombobox.inputProps} />
+                  <Button className="h-12" aria-label="Save family" disabled={Boolean(familyQuery.trim()) && !parentCanonicalIngredientId}>Save</Button>
+                </div>
+                {familyCombobox.isOpen && familyOptions.length ? (
+                  <div {...familyCombobox.listProps} className={OPTION_LIST_CLASS}>
+                    {familyOptions.map((family, index) => (
+                      <button key={family.canonicalIngredientId} type="button" {...familyCombobox.getOptionProps(index)} className={optionClass(index === familyCombobox.activeIndex)}>{family.displayName}</button>
+                    ))}
+                  </div>
+                ) : null}
+                <Button type="button" variant="ghost" onClick={() => { setParentCanonicalIngredientId(""); setFamilyQuery(""); }}>Remove family</Button>
+              </form>
+            ) : null}
+            <form
+              action={merge}
+              onSubmit={(event) => { if (!window.confirm(`Merge ${item.displayName} into ${mergeQuery}? This cannot be undone.`)) event.preventDefault(); }}
+              className="space-y-2 border-t border-border pt-5"
+            >
+              <input type="hidden" name="sourceCanonicalIngredientId" value={item.canonicalIngredientId} />
+              <input type="hidden" name="targetCanonicalIngredientId" value={mergeTargetId} />
+              <p className="font-medium">Merge into</p>
+              <div className="flex gap-2">
+                <Input value={mergeQuery} onChange={(event) => { setMergeQuery(event.target.value); setMergeTargetId(""); }} placeholder="Search an ingredient" aria-label="Merge into" {...mergeCombobox.inputProps} />
+                <Button className="h-12" disabled={!mergeTargetId}>Merge</Button>
+              </div>
+              {mergeCombobox.isOpen && mergeOptions.length ? (
+                <div {...mergeCombobox.listProps} className={OPTION_LIST_CLASS}>
+                  {mergeOptions.map((entry, index) => (
+                    <button key={entry.canonicalIngredientId} type="button" {...mergeCombobox.getOptionProps(index)} className={optionClass(index === mergeCombobox.activeIndex)}>
+                      {entry.displayName}{entry.parentDisplayName ? ` · ${entry.parentDisplayName}` : ""}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </form>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </li>
+  );
 }

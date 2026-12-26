@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -46,9 +46,31 @@ export function RecipeHeaderBackButtonEnabled({
   return null;
 }
 
-export function RecipeHeaderBackButton() {
+function useGoBack() {
   const router = useRouter();
-  const { showBack, backHref } = useContext(RecipeHeaderBackButtonContext);
+  const { backHref } = useContext(RecipeHeaderBackButtonContext);
+
+  return () => {
+    if (backHref) router.push(backHref);
+    else if (window.history.length > 1) router.back();
+    else router.push("/");
+  };
+}
+
+/** A round back button for pages that hide the header on phones. */
+export function RecipeBackButton({ className }: { className?: string }) {
+  const goBack = useGoBack();
+
+  return (
+    <Button type="button" variant="ghost" size="icon" className={className} aria-label="Go back" onClick={goBack}>
+      <Icon icon={ChevronLeft} size="lg" />
+    </Button>
+  );
+}
+
+export function RecipeHeaderBackButton() {
+  const { showBack } = useContext(RecipeHeaderBackButtonContext);
+  const goBack = useGoBack();
 
   if (!showBack) return null;
 
@@ -57,24 +79,11 @@ export function RecipeHeaderBackButton() {
       type="button"
       variant="ghost"
       size="icon"
-      className="size-11 shrink-0 gap-1.5 md:w-auto md:px-3"
+      className="shrink-0"
       aria-label="Go back"
-      onClick={() => {
-        if (backHref) {
-          router.push(backHref);
-          return;
-        }
-
-        if (window.history.length > 1) {
-          router.back();
-          return;
-        }
-
-        router.push("/");
-      }}
+      onClick={goBack}
     >
-      <Icon icon={ArrowLeft} size="md" />
-      <span className="hidden md:inline">Back</span>
+      <Icon icon={ChevronLeft} size="lg" />
     </Button>
   );
 }

@@ -14,6 +14,8 @@ import { FeedFilters } from "@/components/feed-filters";
 import { FeedLoadError } from "@/components/feed-load-error";
 import { HomeFeed } from "@/components/home-feed";
 import { FeedPullToRefresh } from "@/components/feed-pull-to-refresh";
+import { PageGlow } from "@/components/page-glow";
+import { Button } from "@/components/ui/button";
 import {
   cacheFeedPage,
   cacheFeedScrollPosition,
@@ -34,9 +36,12 @@ import {
   appendFeedFilters,
   defaultFeedFilters,
   getFeedFilterSummary,
+  hasActiveFeedFilters,
   readFeedFilters,
   type FeedFilters as FeedFiltersValue,
 } from "@/lib/feed-filters";
+import { canLeadFeed } from "@/lib/feed-layout";
+import { cn } from "@/lib/utils";
 import type { FeedPinsPage } from "@/types/view-models";
 
 const SEARCH_DEBOUNCE_MS = 350;
@@ -230,66 +235,66 @@ export function HomeFeedShell({
     setView((current) => ({ ...current, page }));
   }, []);
 
+  // Follows what the reader asked for, so the lead leaves or returns together with the loading cards.
+  const hasLead = !tagId && !failedSearch && !inputValue.trim() && !hasActiveFeedFilters(activeFilters)
+    && (isSearching || view.page.items.some(canLeadFeed));
+  const glowCard = view.page.items.find((item) => item.imageUrl);
+
+  // A flex column, because the search's and the photo's negative margins must add up instead of collapsing.
   return (
-    <>
+    <div className="flex flex-col">
       <FeedPullToRefresh disabled={isSearching} onRefresh={refreshFeed} />
+      {hasLead ? null : <PageGlow imageUrl={glowCard?.imageUrl} color={glowCard?.dominantColor} />}
+      {header ? null : <h1 className="sr-only">Recipes</h1>}
+      {/* Stays invisible until the cards scroll behind the search. */}
       <div
-        className={
-          filterSummary.length > 0
-            ? "pt-[calc(env(safe-area-inset-top)+6.875rem+var(--pinterest-sync-indicator-height))] md:pt-0"
-            : "pt-[calc(env(safe-area-inset-top)+5.25rem+var(--pinterest-sync-indicator-height))] md:pt-0"
-        }
-      >
-        {header ? <div className="mb-6">{header}</div> : null}
-        {failedSearch ? (
-          <FeedLoadError
-            message="Couldn't load recipes."
-            onRetry={() => void search(failedSearch.query, failedSearch.filters)}
-          />
-        ) : (
-          <HomeFeed
-            page={view.page}
-            query={view.query}
-            filters={view.filters}
-            tagId={tagId}
-            isSearching={isSearching}
-            onPageChange={handlePageChange}
-          />
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-[calc(var(--shell-top)-1px)] z-20 h-20 bg-gradient-to-b from-background from-60% to-transparent opacity-0 transition-opacity duration-300 scrolled:opacity-100"
+      />
+      <div
+        className={cn(
+          "sticky top-[calc(var(--shell-top)+var(--pinterest-sync-indicator-height))] z-30 mx-auto flex h-[3.25rem] w-full max-w-[35rem] gap-2",
+          hasLead ? "-mb-[3.25rem]" : "mb-4 md:mb-6",
         )}
-      </div>
-      <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top)+4.75rem+var(--pinterest-sync-indicator-height))] z-30 px-3 md:top-auto md:bottom-4 md:px-0">
-        <div className="mx-auto max-w-md">
-          <div
-            className={
-              isFilterPanelOpen
-                ? "rounded-[1.75rem] m-0 p-0 border border-border/80 bg-background/75 shadow-[0_12px_28px_rgba(73,49,31,0.18)] backdrop-blur-md transition-[border-radius,box-shadow] duration-300 ease-out motion-reduce:transition-none"
-                : "block"
-            }
-          >
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0">
-              <div className="min-w-0 flex-1">
-                <FeedSearch
-                  value={inputValue}
-                  onChange={handleSearchChange}
-                  isSearching={isSearching}
-                />
-              </div>
-              <FeedFilters
-                filters={activeFilters}
-                onApply={handleFiltersApply}
-                open={isFilterPanelOpen}
-                onOpenChange={setIsFilterPanelOpen}
-              />
-            </div>
-          </div>
-          {filterSummary.length > 0 ? (
-            <p className="px-4 pt-2 text-center text-xs font-medium text-muted-foreground">
-              {filterSummary.join(" · ")}
-            </p>
-          ) : null}
+      >
+        <div className="min-w-0 flex-1">
+          <FeedSearch value={inputValue} onChange={handleSearchChange} isSearching={isSearching} />
         </div>
+        <FeedFilters
+          filters={activeFilters}
+          activeCount={filterSummary.length}
+          onApply={handleFiltersApply}
+          open={isFilterPanelOpen}
+          onOpenChange={setIsFilterPanelOpen}
+        />
       </div>
-    </>
+      {header ? <div className="mb-4 md:mb-6">{header}</div> : null}
+      {filterSummary.length > 0 ? (
+        <div className="-mt-2 mb-2 flex items-center justify-center gap-1 text-sm font-medium text-muted-foreground">
+          <p>{filterSummary.join(" · ")}</p>
+          <Button type="button" variant="ghost" className="px-3 text-sm text-foreground" onClick={() => handleFiltersApply(defaultFeedFilters)}>
+            Clear
+          </Button>
+        </div>
+      ) : null}
+      {failedSearch ? (
+        <FeedLoadError
+          message="Couldn't load recipes."
+          onRetry={() => void search(failedSearch.query, failedSearch.filters)}
+        />
+      ) : (
+        <HomeFeed
+          page={view.page}
+          query={view.query}
+          filters={view.filters}
+          tagId={tagId}
+          isSearching={isSearching}
+          hasLead={hasLead}
+          onClearSearch={clearSearch}
+          onPageChange={handlePageChange}
+        />
+      )}
+    </div>
   );
 
   function handleSearchChange(nextValue: string) {
@@ -305,6 +310,7 @@ export function HomeFeedShell({
     }
 
     setIsSearching(true);
+    scrollToTop();
     debounceRef.current = window.setTimeout(() => void search(query, activeFilters), SEARCH_DEBOUNCE_MS);
   }
 
@@ -333,8 +339,21 @@ export function HomeFeedShell({
 
   function handleFiltersApply(nextFilters: FeedFiltersValue) {
     setActiveFilters(nextFilters);
+    scrollToTop();
     void search(inputValue.trim(), nextFilters);
   }
+
+  function clearSearch() {
+    setInputValue("");
+    setActiveFilters(defaultFeedFilters);
+    scrollToTop();
+    void search("", defaultFeedFilters);
+  }
+}
+
+/** New results start at the top. The search itself is sticky, so it stays in place. */
+function scrollToTop() {
+  window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function syncUrl(query: string, filters: FeedFiltersValue) {

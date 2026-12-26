@@ -1,5 +1,5 @@
+import { PageIntro } from "@/components/page-shell";
 import { RecipeOpsTable } from "@/components/recipe-ops-table";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
 import { getRecipeOpsList, getRecipeParseJobSummaries, getStoredBoards } from "@/lib/server/queries";
 import { isAuthorizationError } from "@/lib/server/errors";
@@ -35,16 +35,9 @@ export default async function RecipeSettingsPage({
     }));
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader className="p-4 sm:p-6">
-          <CardTitle>Recipes</CardTitle>
-          <CardDescription>Filter, check a recipe’s state, or re-parse a selection.</CardDescription>
-        </CardHeader>
-        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
-          <RecipeOpsTable items={items} boardOptions={boardOptions} jobs={jobs} />
-        </CardContent>
-      </Card>
-    </div>
+    <>
+      <PageIntro title="Recipes" description="Check a recipe's state, or read it from its source again." />
+      <RecipeOpsTable items={items} boardOptions={boardOptions} jobs={jobs} />
+    </>
   );
 }

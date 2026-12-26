@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useTransition,
+  type CSSProperties,
 } from "react";
 import { Bookmark, Check, Hash, Pencil, Plus, X } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +17,15 @@ import { Icon } from "@/components/ui/icon";
 import { useCombobox } from "@/components/use-combobox";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { RecipeDescription } from "@/components/recipe-description";
+import {
+  PHOTO_BUTTON_CLASS,
+  RecipeHero,
+  RecipeHeroTitle,
+  RecipeStickyBar,
+  recipeTitleClass,
+  type RecipePhoto,
+} from "@/components/recipe-hero";
+import { useSettledPhoto } from "@/components/recipe-page-skeleton";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +49,8 @@ const initialActionState: ActionState = {
 };
 
 const TAG_SUGGESTION_LIMIT = 12;
+const TAG_CLASS =
+  "press inline-flex h-11 items-center gap-1.5 rounded-full bg-secondary px-4 text-sm font-semibold text-secondary-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 
 export const RecipeEditingContext = createContext({
   isEditing: false,
@@ -53,12 +65,13 @@ type RecipeMetadataEditorProps = {
   description: string | null;
   tags: Array<{ tagId: string; name: string }>;
   availableTags: Array<{ tagId: string; name: string }>;
-  children: React.ReactNode;
+  photo: RecipePhoto;
+  /** Buttons on the photo, beside the edit button. */
+  photoControls?: React.ReactNode;
+  photoBadge?: React.ReactNode;
+  summary?: React.ReactNode;
   byline?: React.ReactNode;
-  topContent?: React.ReactNode;
-  afterDescriptionContent?: React.ReactNode;
   content?: React.ReactNode;
-  editBanner?: React.ReactNode;
 };
 
 export function RecipeMetadataEditor({
@@ -67,13 +80,14 @@ export function RecipeMetadataEditor({
   description,
   tags,
   availableTags,
-  children,
+  photo,
+  photoControls,
+  photoBadge,
+  summary,
   byline,
-  topContent,
-  afterDescriptionContent,
   content,
-  editBanner,
 }: RecipeMetadataEditorProps) {
+  useSettledPhoto();
   const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
@@ -150,6 +164,13 @@ export function RecipeMetadataEditor({
     setSaveChoiceOpen(false);
   }
 
+  function startEditing() {
+    setDraftTitle(displayTitle);
+    setDraftDescription(displayDescription);
+    setHasContentChanges(false);
+    setIsEditing(true);
+  }
+
   function cancelEditing() {
     setDraftTitle(displayTitle);
     setDraftDescription(displayDescription);
@@ -163,123 +184,144 @@ export function RecipeMetadataEditor({
     <RecipeEditingContext.Provider
       value={{ isEditing, formId, contentResetVersion, setHasContentChanges }}
     >
-      <div className="contents">
-        <form
-          id={formId}
-          ref={formRef}
-          className="contents"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (hasChanges) setSaveChoiceOpen(true);
-          }}
+      <form
+        id={formId}
+        ref={formRef}
+        className="contents"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (hasChanges) setSaveChoiceOpen(true);
+        }}
+      >
+        <input type="hidden" name="recipeId" value={recipeId} />
+        <RecipeHero
+          photo={photo}
+          alt={title}
+          showBack
+          controls={
+            isEditing ? null : (
+              <>
+                {photoControls}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className={PHOTO_BUTTON_CLASS}
+                  disabled={pending}
+                  aria-label="Edit recipe"
+                  title="Edit recipe"
+                  onClick={startEditing}
+                >
+                  <Icon icon={Pencil} />
+                </Button>
+              </>
+            )
+          }
         >
-          <input type="hidden" name="recipeId" value={recipeId} />
-          <div className="relative left-1/2 w-screen -translate-x-1/2">
-            {children}
-            <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-end p-4 sm:p-6">
-              <EditSubmitButton
-                isEditing={isEditing}
-                pending={pending}
-                hasChanges={hasChanges}
-                onSave={() => setSaveChoiceOpen(true)}
-                onCancel={cancelEditing}
-                onEnableEditing={() => {
-                  setDraftTitle(displayTitle);
-                  setDraftDescription(displayDescription);
-                  setHasContentChanges(false);
-                  setIsEditing(true);
-                }}
-              />
-            </div>
-            <div className="absolute inset-x-0 bottom-0 z-10 p-4 text-white sm:p-8">
-              <section>
-                {isEditing ? (
-                  <Textarea
-                    ref={titleRef}
-                    form={formId}
-                    name="title"
-                    value={draftTitle}
-                    onChange={(event) => setDraftTitle(event.target.value)}
-                    placeholder="Add a recipe title"
-                    rows={2}
-                    className={cn(
-                      "min-h-0 max-w-3xl resize-none overflow-hidden rounded-none border-0 bg-transparent px-0 py-0",
-                      "font-[family-name:var(--font-serif)] text-4xl font-semibold tracking-tight text-white shadow-none placeholder:text-white/70 focus-visible:ring-0 sm:text-5xl",
-                    )}
-                  />
-                ) : (
-                  <h1 className="max-w-3xl whitespace-pre-wrap font-[family-name:var(--font-serif)] text-4xl font-semibold tracking-tight text-white sm:text-5xl">
-                    {displayTitle}
-                  </h1>
-                )}
-              </section>
-            </div>
-          </div>
-        </form>
-
-        <Dialog open={saveChoiceOpen} onOpenChange={setSaveChoiceOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Save recipe changes</DialogTitle>
-              <DialogDescription>
-                Choose whether to save these changes to the current version or
-                create a new version with them.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex flex-col gap-6">
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => save("new")}
-                className="self-center text-sm font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-              >
-                Create a new version
-              </button>
-              <Button
-                type="button"
-                disabled={pending}
-                onClick={() => save("update")}
-              >
-                Save current version
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-
-        {editBanner}
-
-        <div className="-mt-4 mx-auto w-full max-w-4xl space-y-2">
-          {byline}
-          {topContent}
-
-          <div className="space-y-6">
-            <section className="px-2">
-              {isEditing ? (
-                <Textarea
-                  ref={descriptionRef}
-                  form={formId}
-                  name="description"
-                  value={draftDescription}
-                  onChange={(event) => setDraftDescription(event.target.value)}
-                  placeholder="Add a short description for this recipe."
-                  rows={4}
-                  className="min-h-[7.5rem] resize-none overflow-hidden rounded-none border-0 bg-secondary/30 py-0 text-sm text-muted-foreground shadow-none focus-visible:ring-0 sm:text-base"
-                />
-              ) : displayDescription.trim() ? (
-                <RecipeDescription description={displayDescription} />
-              ) : null}
-            </section>
-
-            <RecipeTags
-              recipeId={recipeId}
-              initialTags={tags}
-              availableTags={availableTags}
+          {photoBadge}
+          {isEditing ? (
+            <Textarea
+              ref={titleRef}
+              form={formId}
+              name="title"
+              value={draftTitle}
+              onChange={(event) => setDraftTitle(event.target.value)}
+              placeholder="Add a recipe title"
+              aria-label="Recipe title"
+              rows={2}
+              className={cn(
+                recipeTitleClass(displayTitle),
+                "min-h-0 resize-none overflow-hidden rounded-tile border-2 border-dashed border-white/60 bg-transparent px-3 py-2 placeholder:text-white/70 focus-visible:ring-white",
+              )}
             />
-            {afterDescriptionContent}
-            {content}
+          ) : (
+            <RecipeHeroTitle>{displayTitle}</RecipeHeroTitle>
+          )}
+        </RecipeHero>
+      </form>
+      <RecipeStickyBar photo={photo} title={displayTitle} showBack />
+
+      <Dialog open={saveChoiceOpen} onOpenChange={setSaveChoiceOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Save recipe changes</DialogTitle>
+            <DialogDescription>
+              Choose whether to save these changes to the current version or
+              create a new version with them.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-6 flex flex-col gap-2.5">
+            <Button
+              type="button"
+              size="lg"
+              disabled={pending}
+              onClick={() => save("update")}
+            >
+              Save current version
+            </Button>
+            <Button
+              type="button"
+              size="lg"
+              variant="secondary"
+              disabled={pending}
+              onClick={() => save("new")}
+            >
+              Create a new version
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {summary}
+
+      <div
+        className="stagger animate-rise space-y-4 px-2 md:px-0"
+        style={{ "--i": 2 } as CSSProperties}
+      >
+        {byline}
+        {isEditing ? (
+          <Textarea
+            ref={descriptionRef}
+            form={formId}
+            name="description"
+            value={draftDescription}
+            onChange={(event) => setDraftDescription(event.target.value)}
+            placeholder="Add a short description for this recipe."
+            aria-label="Description"
+            rows={4}
+            className="min-h-[7.5rem] max-w-3xl resize-none overflow-hidden bg-card leading-relaxed"
+          />
+        ) : displayDescription.trim() ? (
+          <div className="max-w-3xl">
+            <RecipeDescription description={displayDescription} />
+          </div>
+        ) : null}
+
+        <RecipeTags
+          recipeId={recipeId}
+          initialTags={tags}
+          availableTags={availableTags}
+        />
+      </div>
+
+      {content}
+
+      {isEditing ? (
+        <div className="pointer-events-none fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] z-40 md:bottom-6">
+          <div
+            role="group"
+            aria-label="Editing recipe"
+            className="pointer-events-auto mx-auto grid max-w-md animate-rise grid-cols-2 gap-1.5 rounded-full bg-card p-1.5 shadow-control"
+          >
+            <Button type="button" variant="secondary" disabled={pending} onClick={cancelEditing}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={pending || !hasChanges} onClick={() => setSaveChoiceOpen(true)}>
+              {pending ? "Saving..." : "Save"}
+            </Button>
           </div>
         </div>
-      </div>
+      ) : null}
     </RecipeEditingContext.Provider>
   );
 }
@@ -354,7 +396,7 @@ function RecipeTags({
   }
 
   return (
-    <section aria-label="Recipe tags" className="space-y-2">
+    <section aria-label="Recipe tags">
       <div className="flex flex-wrap items-center gap-2">
         {tags.map((tag) => (
           <button
@@ -367,9 +409,8 @@ function RecipeTags({
                 : setSelectedTag(tag)
             }
             className={cn(
-              "inline-flex items-center gap-1 rounded-full border border-transparent bg-muted-foreground/75 px-2.5 py-1 font-[family-name:var(--font-serif)] text-xs font-medium italic tracking-wide text-background/90 transition hover:bg-muted-foreground/85 hover:text-background",
-              selectedTag === tag &&
-                "bg-foreground text-background",
+              TAG_CLASS,
+              selectedTag === tag && "bg-foreground text-background hover:bg-foreground",
             )}
             aria-label={
               selectedTag === tag ? `Remove ${tag} tag` : `Select ${tag} tag`
@@ -389,7 +430,7 @@ function RecipeTags({
               }
             />
             {tag}
-            {selectedTag === tag ? <X className="size-3" /> : null}
+            {selectedTag === tag ? <Icon icon={X} size="sm" /> : null}
           </button>
         ))}
         <button
@@ -400,7 +441,7 @@ function RecipeTags({
             // Suggestions show right away, before anything is typed.
             combobox.open();
           }}
-          className="inline-flex items-center justify-center gap-1 rounded-full border border-dashed border-border px-3 py-1 text-xs font-medium text-muted-foreground transition hover:bg-secondary hover:text-foreground"
+          className="press inline-flex h-11 items-center gap-1 rounded-full border border-dashed border-input px-4 text-sm font-semibold outline-none transition-colors hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           aria-label="Add tag"
         >
           <Icon icon={Plus} size="sm" />
@@ -422,7 +463,7 @@ function RecipeTags({
             </DialogDescription>
           </DialogHeader>
           <form
-            className="space-y-3"
+            className="mt-5 space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
               addTag(input);
@@ -453,8 +494,8 @@ function RecipeTags({
                     disabled={pending}
                     {...combobox.getOptionProps(index)}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-full border border-transparent bg-muted-foreground/75 px-2.5 py-1 font-[family-name:var(--font-serif)] text-xs font-medium italic tracking-wide text-background/90 transition hover:bg-muted-foreground/85 hover:text-background disabled:pointer-events-none disabled:opacity-50",
-                      index === combobox.activeIndex && "bg-foreground text-background",
+                      TAG_CLASS,
+                      index === combobox.activeIndex && "bg-foreground text-background hover:bg-foreground",
                     )}
                   >
                     <Icon
@@ -483,7 +524,7 @@ function RecipeTags({
             ) : null}
             <div className="flex justify-end">
               <Button type="submit" disabled={pending || !input.trim()}>
-                <Check className="size-4" />
+                <Icon icon={Check} size="sm" />
                 Add tag
               </Button>
             </div>
@@ -505,58 +546,4 @@ function uniqueTagNames(tags: Array<{ name: string }>) {
     uniqueNames.push(tag.name);
     return uniqueNames;
   }, []);
-}
-
-function EditSubmitButton({
-  isEditing,
-  pending,
-  hasChanges,
-  onSave,
-  onCancel,
-  onEnableEditing,
-}: {
-  isEditing: boolean;
-  pending: boolean;
-  hasChanges: boolean;
-  onSave: () => void;
-  onCancel: () => void;
-  onEnableEditing: () => void;
-}) {
-  if (isEditing) {
-    return (
-      <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={pending}
-          onClick={onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          disabled={pending || !hasChanges}
-          onClick={onSave}
-        >
-          {pending ? "Saving..." : "Save"}
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="icon"
-      className="size-11 border-white/60 bg-background/85 text-foreground backdrop-blur hover:bg-background"
-      disabled={pending}
-      aria-label="Edit recipe"
-      onClick={() => {
-        onEnableEditing();
-      }}
-    >
-      <Pencil className="size-4 shrink-0" />
-    </Button>
-  );
 }

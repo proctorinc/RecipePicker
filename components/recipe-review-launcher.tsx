@@ -1,15 +1,12 @@
 "use client";
 
-import Link from "next/link";
-import { useMemo, useState } from "react";
-import { Star } from "lucide-react";
+import { useState } from "react";
 
 import { ReviewDeleteButton } from "@/components/review-delete-button";
 import { RecipeReviewDialog } from "@/components/recipe-review-dialog";
 import { StarRating } from "@/components/star-rating";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { Icon } from "@/components/ui/icon";
+import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -29,6 +26,8 @@ type RecipeReviewLauncherProps = {
   buttonOnly?: boolean;
 };
 
+const PREVIEW_COUNT = 3;
+
 export function RecipeReviewLauncher({
   recipeId,
   recipeTitle,
@@ -37,213 +36,120 @@ export function RecipeReviewLauncher({
   reviews,
   buttonOnly = false,
 }: RecipeReviewLauncherProps) {
-  const [rateFlowOpen, setRateFlowOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [reviewsOpen, setReviewsOpen] = useState(false);
-  const [selectedRating, setSelectedRating] = useState(3.5);
-  const [editingReview, setEditingReview] = useState<RecipeReviewView | null>(
-    null,
-  );
-  const averageLabel = useMemo(
-    () => formatRatingValue(averageRating),
-    [averageRating],
-  );
+  // Kept after closing, so the dialog doesn't change to a new review while it slides away.
+  const [editingReview, setEditingReview] = useState<RecipeReviewView | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+
+  function edit(review: RecipeReviewView) {
+    setEditingReview(review);
+    setEditOpen(true);
+  }
+
+  if (buttonOnly) {
+    return (
+      <>
+        <Button type="button" size="lg" variant="secondary" className="md:h-12" onClick={() => setCreateOpen(true)}>
+          Review
+        </Button>
+        <RecipeReviewDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          recipeId={recipeId}
+          recipeTitle={recipeTitle}
+        />
+      </>
+    );
+  }
+
+  const summary = `${formatRatingValue(averageRating)} from ${reviewCount} review${reviewCount === 1 ? "" : "s"}`;
 
   return (
     <>
-      {buttonOnly ? (
-        <Button
-          type="button"
-          onClick={() => {
-            setSelectedRating(3.5);
-            setRateFlowOpen(true);
-          }}
-        >
-          <Icon icon={Star} size="sm" />
-          Review
-        </Button>
-      ) : (
-        <Card
-          className={
-            reviewCount > 0
-              ? "cursor-pointer bg-white/85 transition hover:-translate-y-0.5 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              : "bg-white/85"
-          }
-          role={reviewCount > 0 ? "button" : undefined}
-          tabIndex={reviewCount > 0 ? 0 : undefined}
-          aria-label={
-            reviewCount > 0 ? `View ${reviewCount} reviews` : undefined
-          }
-          onClick={reviewCount > 0 ? () => setReviewsOpen(true) : undefined}
-          onKeyDown={
-            reviewCount > 0
-              ? (event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    setReviewsOpen(true);
-                  }
-                }
-              : undefined
-          }
-        >
-          <CardHeader>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <CardTitle>Reviews</CardTitle>
-                {reviewCount > 0 ? (
-                  <span className="text-sm font-medium text-muted-foreground underline underline-offset-4">
-                    View all
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-3">
-                <StarRating value={averageRating ?? 0} />
-                <p className="text-sm text-muted-foreground">
-                  {reviewCount > 0
-                    ? `${averageLabel} (${reviewCount} review${reviewCount === 1 ? "" : "s"})`
-                    : "No reviews yet"}
-                </p>
-              </div>
-            </div>
-          </CardHeader>
-        </Card>
-      )}
+      <Card className="p-5 md:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <h2 className="text-2xl font-bold leading-tight">Reviews</h2>
+          {reviewCount > 1 ? <p className="text-muted-foreground">{summary}</p> : null}
+        </div>
+        {reviews.length > 0 ? (
+          <ReviewList reviews={reviews.slice(0, PREVIEW_COUNT)} onEdit={edit} />
+        ) : (
+          <p className="mt-2 text-muted-foreground">No reviews yet.</p>
+        )}
+        {reviews.length > PREVIEW_COUNT ? (
+          <Button type="button" variant="secondary" className="mt-2 w-full" onClick={() => setReviewsOpen(true)}>
+            See all {reviewCount} reviews
+          </Button>
+        ) : null}
+      </Card>
 
-      {!buttonOnly && reviewCount > 0 ? (
-        <Dialog open={reviewsOpen} onOpenChange={setReviewsOpen}>
-          <DialogContent className="w-[min(92vw,48rem)] max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle className="pb-4">Reviews</DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4">
-              {reviews.map((review) => (
-                <article
-                  key={review.reviewId}
-                  className="rounded-[24px] border border-border/60 bg-secondary/20 p-4"
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-3">
-                        <StarRating value={review.ratingValue} />
-                        <span className="text-sm text-muted-foreground">
-                          {formatRatingValue(review.ratingValue)} / 5
-                        </span>
-                      </div>
-                      <p className="text-sm text-muted-foreground">
-                        {review.eatenOn
-                          ? `${formatDay(review.eatenOn)} by `
-                          : "No date included by "}
-                        {review.reviewerName} · Version{" "}
-                        {review.recipeVersionNumber}
-                      </p>
-                      {review.note ? (
-                        <p className="text-sm leading-6 text-foreground">
-                          {review.note}
-                        </p>
-                      ) : null}
-                      {review.imageUrl ? (
-                        // Review photos are trusted public Blob URLs.
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={review.imageUrl}
-                          alt={`Photo from ${review.reviewerName}'s review`}
-                          className="max-h-72 w-full rounded-[18px] object-cover"
-                        />
-                      ) : null}
-                    </div>
-                    {review.canEdit || review.canDelete ? (
-                      <div className="flex gap-2">
-                        {review.canEdit ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setEditingReview(review)}
-                          >
-                            Edit
-                          </Button>
-                        ) : null}
-                        {review.canDelete ? (
-                          <ReviewDeleteButton
-                            reviewId={review.reviewId}
-                          />
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                </article>
-              ))}
-            </div>
-          </DialogContent>
-        </Dialog>
-      ) : null}
-
-      <Dialog open={rateFlowOpen} onOpenChange={setRateFlowOpen}>
-        <DialogContent className="w-[min(92vw,32rem)]">
+      <Dialog open={reviewsOpen} onOpenChange={setReviewsOpen}>
+        <DialogContent className="sm:max-w-[40rem]">
           <DialogHeader>
-            <DialogTitle>Add a rating</DialogTitle>
-            <DialogDescription>
-              Did you eat this recipe on a specific day?
-            </DialogDescription>
+            <DialogTitle>Reviews</DialogTitle>
+            <DialogDescription className="text-base">{summary}</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-3 pt-4">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-auto w-full whitespace-normal justify-start rounded-[24px] px-5 py-4 text-left"
-              onClick={() => {
-                setRateFlowOpen(false);
-                setCreateOpen(true);
-              }}
-            >
-              <span className="flex min-w-0 flex-col items-start">
-                <span className="font-medium">No date</span>
-                <span className="text-sm font-normal leading-5 text-muted-foreground">
-                  Eat it too long ago? Just add a review for this recipe
-                </span>
-              </span>
-            </Button>
-            <Button
-              asChild
-              type="button"
-              variant="secondary"
-              className="h-auto w-full whitespace-normal justify-start rounded-[24px] px-5 py-4 text-left"
-            >
-              <Link
-                href={`/history?recipeId=${encodeURIComponent(recipeId)}&from=recipe`}
-                className="w-full"
-              >
-                <span className="flex min-w-0 flex-col items-start">
-                  <span className="font-medium">Add date</span>
-                  <span className="text-sm font-normal leading-5 text-muted-foreground">
-                    Ate this recently? Add this to your meal history.
-                  </span>
-                </span>
-              </Link>
-            </Button>
-          </div>
+          <ReviewList reviews={reviews} onEdit={edit} />
         </DialogContent>
       </Dialog>
 
       <RecipeReviewDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
-        recipeId={recipeId}
-        recipeTitle={recipeTitle}
-        initialRating={selectedRating}
-        showDateField={false}
-      />
-      <RecipeReviewDialog
-        open={Boolean(editingReview)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingReview(null);
-          }
-        }}
+        open={editOpen}
+        onOpenChange={setEditOpen}
         recipeId={recipeId}
         recipeTitle={recipeTitle}
         review={editingReview}
       />
     </>
+  );
+}
+
+function ReviewList({ reviews, onEdit }: { reviews: RecipeReviewView[]; onEdit: (review: RecipeReviewView) => void }) {
+  return (
+    <ul className="divide-y">
+      {reviews.map((review) => (
+        <li key={review.reviewId} className="space-y-2 py-4">
+          <div className="flex items-center gap-2.5">
+            <StarRating value={review.ratingValue} />
+            <span className="font-bold tabular-nums">
+              <span className="sr-only">Rated </span>
+              {formatRatingValue(review.ratingValue)}
+              <span className="sr-only"> out of 5</span>
+            </span>
+          </div>
+          {review.note ? <p className="whitespace-pre-line leading-relaxed">{review.note}</p> : null}
+          {review.imageUrl ? (
+            // Review photos are trusted public Blob URLs.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={review.imageUrl}
+              alt={`Photo from ${review.reviewerName}'s review`}
+              loading="lazy"
+              className="max-h-72 w-full rounded-tile object-cover"
+            />
+          ) : null}
+          <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3">
+            <p className="text-sm text-muted-foreground">
+              {[
+                review.reviewerName,
+                review.eatenOn ? formatDay(review.eatenOn) : null,
+                review.recipeVersionNumber > 1 ? `Version ${review.recipeVersionNumber}` : null,
+              ].filter(Boolean).join(" · ")}
+            </p>
+            {review.canEdit || review.canDelete ? (
+              <div className="-mr-3 flex">
+                {review.canEdit ? (
+                  <Button type="button" variant="ghost" className="px-4" onClick={() => onEdit(review)}>
+                    Edit
+                  </Button>
+                ) : null}
+                {review.canDelete ? <ReviewDeleteButton reviewId={review.reviewId} /> : null}
+              </div>
+            ) : null}
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }

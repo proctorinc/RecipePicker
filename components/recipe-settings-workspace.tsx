@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
-import { CheckCircle2, ChevronDown, Circle, Dot, MessageSquarePlus, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Circle, CircleDot, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -16,12 +16,13 @@ import { formatIngredientUnit } from "@/lib/ingredient-units";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { RecipeExtractionFeedbackCategory, RecipeOpsDetail } from "@/types/view-models";
 import { LocalDateTime } from "@/components/local-date-time";
+import { EmptyNote, Fact, FactList, Notice, SettingsPanel } from "@/components/settings-panel";
 import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Select } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -47,48 +48,32 @@ const feedbackCategoryOptions: Array<{
 
 export function RecipeSettingsWorkspace({ detail }: { detail: RecipeOpsDetail }) {
   return (
-    <Tabs defaultValue="content" className="space-y-6">
-      <TabsList className="grid w-full grid-cols-4 rounded-2xl sm:inline-flex sm:w-auto sm:rounded-full">
-        <TabsTrigger className="px-2 text-xs sm:px-4 sm:text-sm" value="content">Content</TabsTrigger>
-        <TabsTrigger className="px-2 text-xs sm:px-4 sm:text-sm" value="feedback">Feedback</TabsTrigger>
-        <TabsTrigger className="px-2 text-xs sm:px-4 sm:text-sm" value="history">History</TabsTrigger>
-        <TabsTrigger className="px-2 text-xs sm:px-4 sm:text-sm" value="diagnostics">Details</TabsTrigger>
+    <Tabs defaultValue="content" className="space-y-2.5 md:space-y-4">
+      <TabsList className="grid w-full max-w-xl grid-cols-4 rounded-full">
+        <TabsTrigger className="px-1 text-sm sm:text-[0.9375rem]" value="content">Content</TabsTrigger>
+        <TabsTrigger className="px-1 text-sm sm:text-[0.9375rem]" value="feedback">Feedback</TabsTrigger>
+        <TabsTrigger className="px-1 text-sm sm:text-[0.9375rem]" value="history">History</TabsTrigger>
+        <TabsTrigger className="px-1 text-sm sm:text-[0.9375rem]" value="diagnostics">Details</TabsTrigger>
       </TabsList>
 
-      <TabsContent value="content">
+      <TabsContent value="content" className="space-y-2.5 md:space-y-4">
         <RecipeContentEditor detail={detail} />
       </TabsContent>
 
-      <TabsContent value="feedback">
-        <div className="space-y-6">
-          <RecipeFeedbackEditor detail={detail} />
-          <Card>
-            <CardHeader>
-              <CardTitle>Latest run feedback</CardTitle>
-              <CardDescription>
-                Capture what went wrong on the newest run so future parsing attempts have better context.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <RunFeedbackForm recipeId={detail.recipeId} extractionId={detail.history[0]?.extractionId ?? null} />
-              <FeedbackList feedback={detail.latestRunFeedback} />
-            </CardContent>
-          </Card>
-        </div>
+      <TabsContent value="feedback" className="space-y-2.5 md:space-y-4">
+        <RecipeFeedbackEditor detail={detail} />
+        <SettingsPanel title="Latest run" description="Say what went wrong, so the next run does better.">
+          <RunFeedbackForm recipeId={detail.recipeId} extractionId={detail.history[0]?.extractionId ?? null} />
+          <FeedbackList feedback={detail.latestRunFeedback} />
+        </SettingsPanel>
       </TabsContent>
 
-      <TabsContent value="history">
-        <div className="space-y-4">
-          {detail.history.length === 0 ? (
-            <Card>
-              <CardContent className="py-8 text-sm text-muted-foreground">
-                No extraction history has been recorded yet.
-              </CardContent>
-            </Card>
-          ) : (
-            detail.history.map((entry) => <HistoryEntryCard key={entry.extractionId} recipeId={detail.recipeId} entry={entry} />)
-          )}
-        </div>
+      <TabsContent value="history" className="space-y-2.5 md:space-y-4">
+        {detail.history.length === 0 ? (
+          <SettingsPanel><EmptyNote>No runs yet.</EmptyNote></SettingsPanel>
+        ) : (
+          detail.history.map((entry) => <HistoryEntryCard key={entry.extractionId} recipeId={detail.recipeId} entry={entry} />)
+        )}
       </TabsContent>
 
       <TabsContent value="diagnostics">
@@ -129,209 +114,128 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Editable recipe content</CardTitle>
-        <CardDescription>
-          Review ingredient parsing in a structured grid, then edit instruction text here when recipe cleanup is needed.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-medium">Ingredients</h3>
-              <p className="text-sm text-muted-foreground">
-                See how each ingredient was parsed and matched for search and ingredient-family lookups.
-              </p>
-            </div>
-            <Button asChild variant="outline">
-              <Link href={`/settings/ingredients?recipeId=${encodeURIComponent(detail.recipeId)}`}>
-                Manage ingredient matches
-              </Link>
-            </Button>
-          </div>
-          {detail.ingredients.length > 0 ? (
-            <>
-            <div className="space-y-2 md:hidden">
-              {detail.ingredients.map((ingredient) => (
-                <div key={ingredient.id} className="rounded-2xl border border-border/60 bg-secondary/10 p-3">
-                  <p className="font-medium">{ingredient.originalText}</p>
-                  <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    <span>{formatParsedAmount(ingredient.amount, ingredient.unit)}</span>
-                    <span>{ingredient.canonicalName ?? "No match"}</span>
-                    <Badge variant={ingredient.normalizationStatus === "needs_review" ? "warning" : "outline"}>
-                      {formatIngredientStatus(ingredient.normalizationStatus)}
-                    </Badge>
-                  </div>
+    <>
+      <SettingsPanel
+        title="Ingredients"
+        description="How each ingredient was read and matched for search."
+        actions={(
+          <Button asChild variant="secondary">
+            <Link href={`/settings/ingredients?recipeId=${encodeURIComponent(detail.recipeId)}`}>
+              Manage matches
+            </Link>
+          </Button>
+        )}
+      >
+        {detail.ingredients.length > 0 ? (
+          <ul className="divide-y divide-border">
+            {detail.ingredients.map((ingredient) => (
+              <li key={ingredient.id} className="flex flex-col gap-2 py-3.5 last:pb-0 md:flex-row md:items-center md:gap-6">
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">{ingredient.originalText}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {[
+                      formatParsedAmount(ingredient.amount, ingredient.unit),
+                      ingredient.parsedText,
+                      ingredient.attributes.join(", "),
+                      ingredient.notes,
+                    ].filter(Boolean).join(" · ")}
+                  </p>
                 </div>
-              ))}
-            </div>
-            <div className="hidden overflow-hidden rounded-[24px] border border-border/60 md:block">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Ingredient</TableHead>
-                    <TableHead>Parsed amount</TableHead>
-                    <TableHead>Parsed ingredient</TableHead>
-                    <TableHead>Search match</TableHead>
-                    <TableHead>Hierarchy</TableHead>
-                    <TableHead>Signals</TableHead>
-                    <TableHead className="text-right">Manage</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {detail.ingredients.map((ingredient) => (
-                    <TableRow key={ingredient.id}>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p className="font-medium">{ingredient.originalText}</p>
-                          {ingredient.notes ? <p className="text-xs text-muted-foreground">{ingredient.notes}</p> : null}
-                        </div>
-                      </TableCell>
-                      <TableCell>{formatParsedAmount(ingredient.amount, ingredient.unit)}</TableCell>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p>{ingredient.parsedText ?? "Not parsed"}</p>
-                          {ingredient.attributes.length > 0 ? (
-                            <p className="text-xs text-muted-foreground">Attributes: {ingredient.attributes.join(", ")}</p>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p>{ingredient.canonicalName ?? "No canonical match yet"}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {ingredient.canonicalName
-                              ? `This is what recipe search will match against.`
-                              : "Search will rely on raw ingredient text until you manage the match."}
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <p>{ingredient.parentCanonicalName ?? "No family assigned"}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {ingredient.parentCanonicalName
-                              ? `${ingredient.canonicalName ?? "Ingredient"} rolls up under this family for broader search.`
-                              : "No broader ingredient family is attached yet."}
-                          </p>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-2">
-                          <Badge variant={ingredient.normalizationStatus === "needs_review" ? "warning" : "outline"}>
-                            {formatIngredientStatus(ingredient.normalizationStatus)}
-                          </Badge>
-                          {ingredient.ingredientKind ? <Badge variant="outline">{ingredient.ingredientKind}</Badge> : null}
-                          {ingredient.matchConfidence ? <Badge variant="outline">{ingredient.matchConfidence}% confidence</Badge> : null}
-                          {ingredient.matchedBy ? <Badge variant="secondary">{formatMatchSource(ingredient.matchedBy)}</Badge> : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button asChild variant={ingredient.normalizationStatus === "needs_review" ? "secondary" : "ghost"} size="sm">
-                          <Link href={`/settings/ingredients?recipeId=${encodeURIComponent(detail.recipeId)}`}>
-                            {ingredient.normalizationStatus === "needs_review" ? "Resolve" : "Manage"}
-                          </Link>
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-            </>
-          ) : (
-            <div className="rounded-[24px] border border-dashed border-border/60 bg-secondary/10 p-6">
-              <p className="font-medium">No structured ingredients are available yet.</p>
-              <p className="mt-2 text-sm text-muted-foreground">
-                {detail.recommendedNextStep}
-              </p>
-            </div>
-          )}
-        </section>
+                <div className="min-w-0 md:w-56">
+                  <p>{ingredient.canonicalName ?? "No match yet"}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {[
+                      ingredient.parentCanonicalName ? `Family: ${ingredient.parentCanonicalName}` : null,
+                      ingredient.ingredientKind,
+                      ingredient.matchConfidence ? `${ingredient.matchConfidence}% sure` : null,
+                      ingredient.matchedBy ? formatMatchSource(ingredient.matchedBy) : null,
+                    ].filter(Boolean).join(" · ")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap md:w-36 md:justify-end">
+                  {ingredient.normalizationStatus === "needs_review" ? (
+                    <Link
+                      href={`/settings/ingredients?recipeId=${encodeURIComponent(detail.recipeId)}`}
+                      className={buttonVariants({ variant: "gold" })}
+                    >
+                      Resolve
+                    </Link>
+                  ) : null}
+                  <Badge variant={ingredient.normalizationStatus === "needs_review" ? "warning" : "secondary"}>
+                    {formatIngredientStatus(ingredient.normalizationStatus)}
+                  </Badge>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyNote>No ingredients yet. {detail.recommendedNextStep}</EmptyNote>
+        )}
+      </SettingsPanel>
 
+      <SettingsPanel
+        title="Steps"
+        actions={hasContent ? <Badge variant="secondary">{steps.length} {steps.length === 1 ? "step" : "steps"}</Badge> : null}
+      >
         {hasContent ? (
           <>
-          <form ref={formRef} onSubmit={(event) => { event.preventDefault(); setSaveChoiceOpen(true); }} className="space-y-8">
-            <input type="hidden" name="recipeId" value={detail.recipeId} />
-            <input type="hidden" name="stepsJson" value={JSON.stringify(steps)} />
-
-            <section className="space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-medium">Instructions</h3>
-                  <p className="text-sm text-muted-foreground">Edit step text and optional section labels.</p>
-                </div>
-                <Badge variant="outline">{steps.length} steps</Badge>
-              </div>
-              <div className="space-y-4">
+            <form ref={formRef} onSubmit={(event) => { event.preventDefault(); setSaveChoiceOpen(true); }}>
+              <input type="hidden" name="recipeId" value={detail.recipeId} />
+              <input type="hidden" name="stepsJson" value={JSON.stringify(steps)} />
+              <ol className="divide-y divide-border">
                 {steps.map((step, index) => (
-                  <div key={step.id} className="rounded-[24px] border border-border/60 bg-white/70 p-4">
-                    <p className="mb-3 text-sm font-medium">Step {index + 1}</p>
-                    <div className="space-y-3">
-                      <label className="block space-y-2">
-                        <span className="text-sm font-medium">Section label</span>
-                        <Input
-                          value={step.section ?? ""}
-                          placeholder="Optional section"
-                          onChange={(event) => {
-                            const next = [...steps];
-                            next[index] = {
-                              ...step,
-                              section: event.target.value || null,
-                            };
-                            setSteps(next);
-                          }}
-                        />
-                      </label>
-                      <label className="block space-y-2">
-                        <span className="text-sm font-medium">Instruction</span>
-                        <Textarea
-                          value={step.text}
-                          onChange={(event) => {
-                            const next = [...steps];
-                            next[index] = {
-                              ...step,
-                              text: event.target.value,
-                            };
-                            setSteps(next);
-                          }}
-                        />
-                      </label>
+                  <li key={step.id} className="space-y-2 py-4 first:pt-0">
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-semibold">{index + 1}</span>
+                      <Input
+                        value={step.section ?? ""}
+                        aria-label={`Step ${index + 1} section`}
+                        placeholder="Section (optional)"
+                        onChange={(event) => {
+                          const next = [...steps];
+                          next[index] = {
+                            ...step,
+                            section: event.target.value || null,
+                          };
+                          setSteps(next);
+                        }}
+                      />
                     </div>
-                  </div>
+                    <Textarea
+                      value={step.text}
+                      aria-label={`Step ${index + 1} instruction`}
+                      onChange={(event) => {
+                        const next = [...steps];
+                        next[index] = {
+                          ...step,
+                          text: event.target.value,
+                        };
+                        setSteps(next);
+                      }}
+                    />
+                  </li>
                 ))}
-              </div>
-            </section>
-
-            <Button type="submit" disabled={isSaving}>{isSaving ? "Saving..." : "Save recipe edits"}</Button>
-          </form>
-          <Dialog open={saveChoiceOpen} onOpenChange={setSaveChoiceOpen}>
-            <DialogContent>
-              <DialogHeader><DialogTitle>Save recipe edits</DialogTitle><DialogDescription>Choose whether these instruction changes update the current version or start a new version.</DialogDescription></DialogHeader>
-              <div className="flex flex-col gap-6">
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => save("new")}
-                  className="self-center text-sm font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
-                >
-                  Create a new version
-                </button>
-                <Button type="button" disabled={isSaving} onClick={() => save("update")}>Save current version</Button>
-              </div>
-            </DialogContent>
-          </Dialog>
+              </ol>
+              <Button type="submit" size="lg" className="w-full sm:w-auto" disabled={isSaving}>{isSaving ? "Saving..." : "Save recipe edits"}</Button>
+            </form>
+            <Dialog open={saveChoiceOpen} onOpenChange={setSaveChoiceOpen}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Save recipe edits</DialogTitle>
+                  <DialogDescription>Update this version, or keep it and start a new one.</DialogDescription>
+                </DialogHeader>
+                <div className="mt-5 flex flex-col gap-2">
+                  <Button type="button" size="lg" disabled={isSaving} onClick={() => save("update")}>Save current version</Button>
+                  <Button type="button" size="lg" variant="secondary" disabled={isSaving} onClick={() => save("new")}>Create a new version</Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </>
         ) : (
-          <div className="rounded-[24px] border border-dashed border-border/60 bg-secondary/10 p-6">
-            <p className="font-medium">No structured recipe content is available yet.</p>
-            <p className="mt-2 text-sm text-muted-foreground">{detail.recommendedNextStep}</p>
-          </div>
+          <EmptyNote>No steps yet.</EmptyNote>
         )}
-      </CardContent>
-    </Card>
+      </SettingsPanel>
+    </>
   );
 }
 
@@ -354,41 +258,33 @@ function RecipeFeedbackEditor({ detail }: { detail: RecipeOpsDetail }) {
   });
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Reusable recipe guidance</CardTitle>
-        <CardDescription>
-          Save advice that should remain true across future runs for this same recipe source.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form action={formAction} className="space-y-4">
-          <input type="hidden" name="recipeId" value={detail.recipeId} />
-          <label className="block space-y-2">
-            <span className="text-sm font-medium">Short summary</span>
-            <Input
-              name="summary"
-              value={summary}
-              placeholder="Example: This source hides the full ingredient list below the fold."
-              onChange={(event) => setSummary(event.target.value)}
-            />
-          </label>
-          <label className="block space-y-2">
-            <span className="text-sm font-medium">Detailed guidance</span>
-            <Textarea
-              name="note"
-              value={note}
-              placeholder="Describe what should be preserved, corrected, or watched for during future re-runs."
-              onChange={(event) => setNote(event.target.value)}
-            />
-          </label>
-          {detail.recipeFeedback?.updatedAt ? (
-            <p className="text-xs text-muted-foreground">Last updated <LocalDateTime value={detail.recipeFeedback.updatedAt} /></p>
-          ) : null}
-          <FormSubmitButton>Save recipe guidance</FormSubmitButton>
-        </form>
-      </CardContent>
-    </Card>
+    <SettingsPanel title="Advice for every run" description="Used each time this recipe is read again.">
+      <form action={formAction} className="space-y-4">
+        <input type="hidden" name="recipeId" value={detail.recipeId} />
+        <label className="block space-y-2">
+          <span className="font-medium">Short summary</span>
+          <Input
+            name="summary"
+            value={summary}
+            placeholder="The full ingredient list is further down"
+            onChange={(event) => setSummary(event.target.value)}
+          />
+        </label>
+        <label className="block space-y-2">
+          <span className="font-medium">Detailed guidance</span>
+          <Textarea
+            name="note"
+            value={note}
+            placeholder="What to keep, fix or watch for"
+            onChange={(event) => setNote(event.target.value)}
+          />
+        </label>
+        {detail.recipeFeedback?.updatedAt ? (
+          <p className="text-sm text-muted-foreground">Last updated <LocalDateTime value={detail.recipeFeedback.updatedAt} /></p>
+        ) : null}
+        <FormSubmitButton>Save advice</FormSubmitButton>
+      </form>
+    </SettingsPanel>
   );
 }
 
@@ -413,41 +309,36 @@ function RunFeedbackForm({
   });
 
   return (
-    <form onSubmit={submitWithoutReset(formAction)} className="space-y-4 rounded-[24px] border border-border/60 bg-secondary/10 p-4">
+    <form onSubmit={submitWithoutReset(formAction)} className="space-y-4">
       <input type="hidden" name="recipeId" value={recipeId} />
       <input type="hidden" name="extractionId" value={extractionId ?? ""} />
-      <div className="flex items-center gap-2">
-        <MessageSquarePlus className="h-4 w-4 text-muted-foreground" />
-        <p className="text-sm font-medium">Record what happened on this run</p>
-      </div>
       <label className="block space-y-2">
-        <span className="text-sm font-medium">Issue type</span>
-        <select
+        <span className="font-medium">Issue type</span>
+        <Select
           name="category"
           value={category}
           onChange={(event) => setCategory(event.target.value as RecipeExtractionFeedbackCategory)}
-          className="h-11 w-full rounded-[18px] border border-border bg-background px-4 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
         >
           {feedbackCategoryOptions.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
-        </select>
-        <p className="text-xs text-muted-foreground">
+        </Select>
+        <p className="text-sm text-muted-foreground">
           {feedbackCategoryOptions.find((option) => option.value === category)?.description}
         </p>
       </label>
       <label className="block space-y-2">
-        <span className="text-sm font-medium">What should future runs know?</span>
+        <span className="font-medium">What should future runs know?</span>
         <Textarea
           name="note"
           value={note}
-          placeholder="Example: The selected attempt skipped the second instruction section after the embedded video."
+          placeholder="It skipped the steps after the video"
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
-      <Button type="submit" disabled={pending}>{pending ? "Saving..." : "Save run feedback"}</Button>
+      <Button type="submit" disabled={pending}>{pending ? "Saving..." : "Save feedback"}</Button>
     </form>
   );
 }
@@ -463,71 +354,66 @@ function HistoryEntryCard({
   const pipelineSteps = buildPipelineSteps(entry.attempts);
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline">{formatStatusLabel(toHistoryStatus(entry.status))}</Badge>
-              {entry.lowConfidence ? <Badge>Low confidence</Badge> : null}
-              {entry.feedback.length > 0 ? <Badge variant="outline">{entry.feedback.length} feedback note{entry.feedback.length === 1 ? "" : "s"}</Badge> : null}
-            </div>
-            <CardTitle className="text-lg"><LocalDateTime value={entry.createdAt} /></CardTitle>
-            <CardDescription>{entry.summary}</CardDescription>
-          </div>
-          <div className="text-right text-sm text-muted-foreground">
-            <p>{selectedAttempt?.fetchStrategy ?? entry.fetchStrategy ?? "No fetch strategy"}</p>
-            <p>{selectedAttempt?.method ?? entry.method ?? "No method"}</p>
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="grid gap-3 md:grid-cols-3">
-          <InfoPill label="Confidence" value={entry.confidence ?? "n/a"} />
-          <InfoPill label="Score" value={entry.qualityScore !== null ? String(entry.qualityScore) : "n/a"} />
-          <InfoPill label="Warnings" value={entry.warnings.length > 0 ? String(entry.warnings.length) : "None"} />
-        </div>
+    <SettingsPanel
+      title={<LocalDateTime value={entry.createdAt} />}
+      description={entry.summary}
+      actions={<Badge variant="secondary">{formatStatusLabel(toHistoryStatus(entry.status))}</Badge>}
+    >
+      <div className="divide-y divide-border [&>*]:py-5 [&>:first-child]:pt-0 [&>:last-child]:pb-0">
+        <FactList>
+          <Fact label="Confidence">{entry.confidence ?? "n/a"}{entry.lowConfidence ? " (low)" : ""}</Fact>
+          <Fact label="Score">{entry.qualityScore !== null ? entry.qualityScore : "n/a"}</Fact>
+          <Fact label="Warnings">{entry.warnings.length > 0 ? entry.warnings.length : "None"}</Fact>
+          <Fact label="Fetched with"><span className="break-all">{selectedAttempt?.fetchStrategy ?? entry.fetchStrategy ?? "n/a"}</span></Fact>
+          <Fact label="Method"><span className="break-all">{selectedAttempt?.method ?? entry.method ?? "n/a"}</span></Fact>
+        </FactList>
 
         <PipelineProgress steps={pipelineSteps} />
 
-        <RunFeedbackForm recipeId={recipeId} extractionId={entry.extractionId} />
-        <FeedbackList feedback={entry.feedback} />
+        <div>
+          <h3 className="mb-4 text-lg font-semibold">Feedback</h3>
+          <RunFeedbackForm recipeId={recipeId} extractionId={entry.extractionId} />
+          <FeedbackList feedback={entry.feedback} />
+        </div>
 
-        <details className="group rounded-[24px] border border-border/60 bg-background/80 p-4">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-medium">
-            Expand diagnostics for this run
-            <ChevronDown className="h-4 w-4 transition group-open:rotate-180" />
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-tile font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+            Diagnostics
+            <Icon icon={ChevronDown} size="md" className="transition-transform duration-200 ease-kitchen group-open:rotate-180" />
           </summary>
-          <div className="mt-4 space-y-4">
-            {entry.failureReason ? (
-              <div className="rounded-[20px] bg-destructive/10 p-4 text-sm text-foreground">
-                <p className="font-medium">Failure reason</p>
-                <p className="mt-1 text-muted-foreground">{entry.failureReason}</p>
-              </div>
-            ) : null}
+          <div className="mt-3 space-y-5">
+            {entry.failureReason ? <Notice tone="destructive">{entry.failureReason}</Notice> : null}
             <JsonBlock title="Quality signals" value={entry.qualitySignals} />
             <JsonBlock title="Saved payload" value={entry.payload} />
-            <div className="space-y-3">
-              <p className="text-sm font-medium">Attempt candidates</p>
-              {entry.attempts.map((attempt) => (
-                <div key={attempt.attemptId} className="rounded-[20px] bg-secondary/15 p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={attempt.selected ? "default" : "outline"}>
-                      {attempt.selected ? "Selected" : "Candidate"}
-                    </Badge>
-                    <Badge variant="outline">{attempt.fetchStrategy}</Badge>
-                    <Badge variant="outline">{attempt.method ?? "n/a"}</Badge>
-                    <Badge variant="outline">{attempt.confidence ?? "n/a"}</Badge>
-                  </div>
-                  {attempt.failureReason ? <p className="mt-3 text-sm text-muted-foreground">{attempt.failureReason}</p> : null}
-                  <JsonBlock title="Attempt payload" value={attempt.payload} compact />
-                </div>
-              ))}
-            </div>
+            <AttemptList attempts={entry.attempts} />
           </div>
         </details>
-      </CardContent>
-    </Card>
+      </div>
+    </SettingsPanel>
+  );
+}
+
+function AttemptList({ attempts }: { attempts: RecipeOpsDetail["latestAttempts"] }) {
+  if (attempts.length === 0) return <EmptyNote>No attempts yet.</EmptyNote>;
+
+  return (
+    <ul className="space-y-6">
+      {attempts.map((attempt) => (
+        <li key={attempt.attemptId} className="space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={attempt.selected ? "default" : "secondary"}>
+              {attempt.selected ? "Selected" : "Candidate"}
+            </Badge>
+            <Badge variant="outline">{attempt.fetchStrategy}</Badge>
+            <Badge variant="outline">{attempt.method ?? "No method"}</Badge>
+            {attempt.confidence ? <Badge variant="outline">{attempt.confidence} confidence</Badge> : null}
+            <Badge variant="outline">Score {attempt.qualityScore ?? "n/a"}</Badge>
+          </div>
+          {attempt.failureReason ? <p className="text-[0.9375rem] text-muted-foreground">{attempt.failureReason}</p> : null}
+          <JsonBlock title="Attempt payload" value={attempt.payload} />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -538,48 +424,26 @@ function DiagnosticsPanel({ detail }: { detail: RecipeOpsDetail }) {
   );
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Raw diagnostics</CardTitle>
-        <CardDescription>
-          The raw payloads and attempt data are still here when you need them, but they stay out of the way by default.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <Tabs defaultValue="payload">
-          <TabsList>
-            <TabsTrigger value="payload">Selected payload</TabsTrigger>
-            <TabsTrigger value="attempts">All attempts</TabsTrigger>
-            <TabsTrigger value="signals">Quality signals</TabsTrigger>
-          </TabsList>
-          <TabsContent value="payload" className="space-y-4">
-            <JsonBlock title="Latest payload snapshot" value={detail.latestExtractionPayload} />
-            {selectedAttempt ? <JsonBlock title="Selected attempt payload" value={selectedAttempt.payload} /> : null}
-          </TabsContent>
-          <TabsContent value="attempts">
-            <div className="space-y-4">
-              {detail.latestAttempts.map((attempt) => (
-                <div key={attempt.attemptId} className="rounded-[24px] border border-border/60 bg-secondary/10 p-4">
-                  <div className="mb-3 flex flex-wrap items-center gap-2">
-                    <Badge variant={attempt.selected ? "default" : "outline"}>
-                      {attempt.selected ? "Selected" : "Candidate"}
-                    </Badge>
-                    <Badge variant="outline">{attempt.fetchStrategy}</Badge>
-                    <Badge variant="outline">{attempt.method ?? "n/a"}</Badge>
-                    <Badge variant="outline">{attempt.qualityScore ?? "n/a"}</Badge>
-                  </div>
-                  <JsonBlock title="Attempt payload" value={attempt.payload} compact />
-                </div>
-              ))}
-            </div>
-          </TabsContent>
-          <TabsContent value="signals" className="space-y-4">
-            <JsonBlock title="Latest extraction quality signals" value={detail.latestQualitySignals} />
-            {selectedAttempt ? <JsonBlock title="Selected attempt quality signals" value={selectedAttempt.qualitySignals} /> : null}
-          </TabsContent>
-        </Tabs>
-      </CardContent>
-    </Card>
+    <SettingsPanel title="Raw data" description="What the latest run saved.">
+      <Tabs defaultValue="payload" className="space-y-5">
+        <TabsList className="grid w-full max-w-md grid-cols-3 rounded-full">
+          <TabsTrigger className="px-2" value="payload">Payload</TabsTrigger>
+          <TabsTrigger className="px-2" value="attempts">Attempts</TabsTrigger>
+          <TabsTrigger className="px-2" value="signals">Signals</TabsTrigger>
+        </TabsList>
+        <TabsContent value="payload" className="space-y-5">
+          <JsonBlock title="Latest payload" value={detail.latestExtractionPayload} />
+          {selectedAttempt ? <JsonBlock title="Selected attempt payload" value={selectedAttempt.payload} /> : null}
+        </TabsContent>
+        <TabsContent value="attempts">
+          <AttemptList attempts={detail.latestAttempts} />
+        </TabsContent>
+        <TabsContent value="signals" className="space-y-5">
+          <JsonBlock title="Latest quality signals" value={detail.latestQualitySignals} />
+          {selectedAttempt ? <JsonBlock title="Selected attempt quality signals" value={selectedAttempt.qualitySignals} /> : null}
+        </TabsContent>
+      </Tabs>
+    </SettingsPanel>
   );
 }
 
@@ -589,37 +453,26 @@ function PipelineProgress({
   steps: Array<{
     key: string;
     label: string;
-    description: string;
+    description: string | null;
     state: "selected" | "succeeded" | "failed" | "not_tried";
   }>;
 }) {
   return (
-    <div className="rounded-[24px] border border-border/60 bg-secondary/10 p-4">
-      <div className="mb-4">
-        <p className="text-sm font-medium">Parsing progress</p>
-        <p className="text-sm text-muted-foreground">
-          Stages run in order. Later stages only run if earlier ones do not already produce a strong enough result.
-        </p>
-      </div>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-        {steps.map((step, index) => (
-          <div key={step.key} className="relative rounded-[20px] border border-border/50 bg-background/90 p-4">
-            {index < steps.length - 1 ? (
-              <div className="absolute -right-2 top-7 hidden h-px w-4 bg-border xl:block" />
-            ) : null}
-            <div className="flex items-start gap-3">
-              <div className="mt-0.5">{renderStepIcon(step.state)}</div>
-              <div className="min-w-0">
-                <p className="text-sm font-medium">{step.label}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{step.description}</p>
-                <div className="mt-2">
-                  <Badge variant={pipelineBadgeVariant(step.state)}>{pipelineStateLabel(step.state)}</Badge>
-                </div>
-              </div>
+    <div>
+      <h3 className="text-lg font-semibold">How it was read</h3>
+      <p className="text-[0.9375rem] text-muted-foreground">Later stages only run when earlier ones fall short.</p>
+      <ol className="mt-2 divide-y divide-border">
+        {steps.map((step) => (
+          <li key={step.key} className="flex items-start gap-3 py-3 last:pb-0">
+            {renderStepIcon(step.state)}
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">{step.label}</p>
+              {step.description ? <p className="break-words text-sm text-muted-foreground">{step.description}</p> : null}
             </div>
-          </div>
+            <Badge className="shrink-0" variant={pipelineBadgeVariant(step.state)}>{pipelineStateLabel(step.state)}</Badge>
+          </li>
         ))}
-      </div>
+      </ol>
     </div>
   );
 }
@@ -634,47 +487,28 @@ function FeedbackList({
     createdAt: string;
   }>;
 }) {
-  if (feedback.length === 0) {
-    return <p className="text-sm text-muted-foreground">No feedback has been saved yet for this area.</p>;
-  }
+  if (feedback.length === 0) return null;
 
   return (
-    <div className="space-y-3">
+    <ul className="mt-5 divide-y divide-border border-t border-border">
       {feedback.map((item) => (
-        <div key={item.feedbackId} className="rounded-[20px] border border-border/60 bg-white/80 p-4">
+        <li key={item.feedbackId} className="py-4 last:pb-0">
           <div className="flex flex-wrap items-center gap-2">
-            {item.category ? <Badge variant="outline">{formatFeedbackCategory(item.category)}</Badge> : null}
-            <span className="text-xs text-muted-foreground"><LocalDateTime value={item.createdAt} /></span>
+            {item.category ? <Badge variant="secondary">{formatFeedbackCategory(item.category)}</Badge> : null}
+            <span className="text-sm text-muted-foreground"><LocalDateTime value={item.createdAt} /></span>
           </div>
-          <p className="mt-2 text-sm leading-6">{item.note}</p>
-        </div>
+          <p className="mt-2">{item.note}</p>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
-function InfoPill({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-[20px] bg-secondary/20 p-4">
-      <p className="text-xs uppercase tracking-[0.16em] text-muted-foreground">{label}</p>
-      <p className="mt-2 font-medium">{value}</p>
-    </div>
-  );
-}
-
-function JsonBlock({
-  title,
-  value,
-  compact = false,
-}: {
-  title: string;
-  value: Record<string, unknown> | null;
-  compact?: boolean;
-}) {
+function JsonBlock({ title, value }: { title: string; value: Record<string, unknown> | null }) {
   return (
     <div className="space-y-2">
-      <p className="text-sm font-medium">{title}</p>
-      <pre className={compact ? "overflow-x-auto rounded-[18px] bg-secondary/20 p-3 text-xs leading-6" : "overflow-x-auto rounded-[20px] bg-secondary/20 p-4 text-xs leading-6"}>
+      <p className="font-medium">{title}</p>
+      <pre className="max-h-96 overflow-auto rounded-tile bg-secondary p-4 text-sm leading-6">
         {JSON.stringify(value, null, 2) ?? "null"}
       </pre>
     </div>
@@ -730,17 +564,16 @@ function buildPipelineSteps(
   const pinterestTextAttempts = attempts.filter((attempt) => attempt.fetchStrategy === "pinterest_description");
   const imageOcrAttempts = attempts.filter((attempt) => attempt.fetchStrategy === "pin_image_ocr");
   const videoAttempts = attempts.filter((attempt) => attempt.fetchStrategy === "pinterest_video");
-  const attemptedStrategies = new Set(attempts.map((attempt) => attempt.fetchStrategy));
 
   return [
-    describePipelineStep("direct_html", "HTML fetch + parser", directAttempts, attemptedStrategies, "direct_http_html"),
-    describePipelineStep("anchor_html", "Jump-to-recipe focus", anchorAttempts, attemptedStrategies, "recipe_anchor_follow"),
-    describePipelineStep("browser_html", "Browser render", browserAttempts, attemptedStrategies, "browser_rendered_html"),
-    describePipelineStep("reader_text", "Visible text pass", readerAttempts, attemptedStrategies, "browser_reader_text"),
-    describePipelineStep("ai_structured", "AI extraction", aiAttempts, attemptedStrategies, "ai_extraction"),
-    describePipelineStep("pinterest_text", "Pinterest text", pinterestTextAttempts, attemptedStrategies, "pinterest_description"),
-    describePipelineStep("image_ocr", "Image OCR", imageOcrAttempts, attemptedStrategies, "pin_image_ocr"),
-    describePipelineStep("video_ai", "Video + audio AI", videoAttempts, attemptedStrategies, "pinterest_video"),
+    describePipelineStep("direct_html", "HTML fetch + parser", directAttempts),
+    describePipelineStep("anchor_html", "Jump-to-recipe focus", anchorAttempts),
+    describePipelineStep("browser_html", "Browser render", browserAttempts),
+    describePipelineStep("reader_text", "Visible text pass", readerAttempts),
+    describePipelineStep("ai_structured", "AI extraction", aiAttempts),
+    describePipelineStep("pinterest_text", "Pinterest text", pinterestTextAttempts),
+    describePipelineStep("image_ocr", "Image OCR", imageOcrAttempts),
+    describePipelineStep("video_ai", "Video + audio AI", videoAttempts),
   ];
 }
 
@@ -748,14 +581,12 @@ function describePipelineStep(
   key: string,
   label: string,
   attempts: RecipeOpsDetail["history"][number]["attempts"],
-  attemptedStrategies: Set<string>,
-  strategy: RecipeOpsDetail["history"][number]["attempts"][number]["fetchStrategy"],
 ) {
   if (attempts.length === 0) {
     return {
       key,
       label,
-      description: describeUntriedStep(strategy, attemptedStrategies),
+      description: null,
       state: "not_tried" as const,
     };
   }
@@ -786,39 +617,20 @@ function describePipelineStep(
   };
 }
 
-function describeUntriedStep(
-  strategy: RecipeOpsDetail["history"][number]["attempts"][number]["fetchStrategy"],
-  attemptedStrategies: Set<string>,
-) {
-  if (strategy === "recipe_anchor_follow" && attemptedStrategies.has("direct_http_html")) {
-    return "Not tried on this run. No focused jump-to-recipe section was extracted.";
-  }
-
-  if (strategy === "browser_reader_text" && attemptedStrategies.has("browser_rendered_html")) {
-    return "Not tried on this run. No useful visible-text pass was recorded after browser rendering.";
-  }
-
-  if (strategy === "browser_rendered_html" || strategy === "ai_extraction" || strategy === "pinterest_description" || strategy === "pin_image_ocr" || strategy === "pinterest_video") {
-    return "Not tried on this run. An earlier stage likely stopped the pipeline first.";
-  }
-
-  return "Not tried on this run.";
-}
-
 function renderStepIcon(state: "selected" | "succeeded" | "failed" | "not_tried") {
   if (state === "selected") {
-    return <CheckCircle2 className="h-5 w-5 text-foreground" />;
+    return <Icon icon={CheckCircle2} size="md" className="mt-0.5 text-success" />;
   }
 
   if (state === "succeeded") {
-    return <Dot className="h-5 w-5 text-amber-700" />;
+    return <Icon icon={CircleDot} size="md" className="mt-0.5 text-warning" />;
   }
 
   if (state === "failed") {
-    return <XCircle className="h-5 w-5 text-rose-700" />;
+    return <Icon icon={XCircle} size="md" className="mt-0.5 text-destructive" />;
   }
 
-  return <Circle className="h-5 w-5 text-muted-foreground" />;
+  return <Icon icon={Circle} size="md" className="mt-0.5 text-muted-foreground" />;
 }
 
 function pipelineStateLabel(state: "selected" | "succeeded" | "failed" | "not_tried") {

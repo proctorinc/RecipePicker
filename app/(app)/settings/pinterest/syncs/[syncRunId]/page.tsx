@@ -1,14 +1,14 @@
 import { notFound } from "next/navigation";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
-import { ActivityIndicator } from "@/components/activity-indicator";
 import { LocalDateTime } from "@/components/local-date-time";
+import { PageIntro } from "@/components/page-shell";
 import { PinterestSyncProgress } from "@/components/pinterest-sync-progress";
 import { ActionForm } from "@/components/action-form";
 import { cancelPinterestSyncAction, retryPinterestSyncAction } from "@/lib/actions/board-actions";
+import { EmptyNote, Fact, FactList, Notice, SettingsPanel } from "@/components/settings-panel";
+import { SyncStatusBadge } from "@/components/sync-status-badge";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isAuthorizationError } from "@/lib/server/errors";
 import { getPinterestSyncRunDetail } from "@/lib/server/queries";
 import { formatPinterestSyncTrigger } from "@/lib/server/sync";
@@ -27,25 +27,56 @@ export default async function PinterestSyncDetailPage({ params }: { params: Prom
   const detail = await getPinterestSyncRunDetail(syncRunId);
   if (!detail) notFound();
 
-  return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>Sync details</CardTitle><CardDescription><LocalDateTime value={detail.run.startedAt} /> · {formatPinterestSyncTrigger(detail.run.trigger)}</CardDescription></div><Badge variant={detail.run.status === "success" ? "success" : detail.run.status === "error" ? "destructive" : "secondary"}>{detail.run.status === "running" ? <ActivityIndicator label="Pinterest sync running" className="mr-1.5" /> : null}{detail.run.status}</Badge></div>
-          {detail.run.message ? <p className="text-sm text-destructive">{detail.run.message}</p> : null}
-          {detail.isLatestRun && detail.run.status === "error" && detail.job?.status === "error" ? <ActionForm action={retryPinterestSyncAction} fields={{ syncRunId }}>Retry sync</ActionForm> : null}
-          {(detail.job?.status === "queued" || detail.job?.status === "running") ? <ActionForm action={cancelPinterestSyncAction} fields={{ syncRunId }} buttonVariant="secondary">Cancel sync</ActionForm> : null}
-        </CardHeader>
-        <CardContent className="space-y-4">{detail.run.status === "running" ? <PinterestSyncProgress run={detail.run} /> : null}<div className="grid gap-3 sm:grid-cols-4"><Stat label="Boards" value={detail.run.boardCount} />{detail.run.trigger !== "auto_new_pins" ? <Stat label="Pins read" value={detail.run.status === "running" ? detail.run.processedPinCount : detail.run.pinCount} /> : null}<Stat label="Added" value={detail.run.createdRecipeCount} /><Stat label="Removed / restored" value={`${detail.run.removedRecipeCount} / ${detail.run.restoredRecipeCount}`} /></div></CardContent>
-      </Card>
-      <Card>
-        <CardHeader><CardTitle>Modified recipes</CardTitle><CardDescription>Recipes created, removed, or restored by this sync.</CardDescription></CardHeader>
-        <CardContent><div className="space-y-3 md:hidden">{detail.changes.length === 0 ? <p className="rounded-2xl border border-dashed border-border/60 px-4 py-8 text-center text-sm text-muted-foreground">This sync did not modify any recipes.</p> : null}{detail.changes.map((change) => <div key={change.syncRecipeChangeId} className="rounded-2xl border border-border/60 p-4"><div className="flex items-center justify-between gap-3"><Badge variant="outline" className="capitalize">{change.changeType}</Badge><span className="text-xs text-muted-foreground"><LocalDateTime value={change.createdAt} /></span></div><p className="mt-2 font-medium">{change.recipeExists ? <AppTransitionLink href={`/settings/recipes/${change.recipeId}`} className="text-primary underline-offset-4 hover:underline">{change.title}</AppTransitionLink> : change.title}</p></div>)}</div><div className="hidden md:block"><Table><TableHeader><TableRow><TableHead>Change</TableHead><TableHead>Recipe</TableHead><TableHead>Recorded</TableHead></TableRow></TableHeader><TableBody>{detail.changes.length === 0 ? <TableRow><TableCell colSpan={3} className="py-8 text-center text-muted-foreground">This sync did not modify any recipes.</TableCell></TableRow> : null}{detail.changes.map((change) => <TableRow key={change.syncRecipeChangeId}><TableCell className="capitalize">{change.changeType}</TableCell><TableCell>{change.recipeExists ? <AppTransitionLink href={`/settings/recipes/${change.recipeId}`} className="text-primary underline-offset-4 hover:underline">{change.title}</AppTransitionLink> : change.title}</TableCell><TableCell><LocalDateTime value={change.createdAt} /></TableCell></TableRow>)}</TableBody></Table></div></CardContent>
-      </Card>
-    </div>
-  );
-}
+  const { run } = detail;
 
-function Stat({ label, value }: { label: string; value: string | number }) {
-  return <div className="rounded-[18px] bg-secondary/30 px-4 py-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-lg font-semibold">{value}</p></div>;
+  return (
+    <>
+      <PageIntro title="Sync details" />
+
+      <SettingsPanel order={1}>
+        <FactList className="-my-2">
+          <Fact label="Result"><SyncStatusBadge status={run.status} /></Fact>
+          <Fact label="Started"><LocalDateTime value={run.startedAt} /></Fact>
+          <Fact label="Trigger">{formatPinterestSyncTrigger(run.trigger)}</Fact>
+          <Fact label="Boards">{run.boardCount}</Fact>
+          {run.trigger !== "auto_new_pins" ? (
+            <Fact label="Pins read">{run.status === "running" ? run.processedPinCount : run.pinCount}</Fact>
+          ) : null}
+          <Fact label="Added">{run.createdRecipeCount}</Fact>
+          <Fact label="Removed / restored">{run.removedRecipeCount} / {run.restoredRecipeCount}</Fact>
+        </FactList>
+        {run.message ? <Notice tone="destructive" className="mt-4">{run.message}</Notice> : null}
+        {run.status === "running" ? <div className="mt-4"><PinterestSyncProgress run={run} /></div> : null}
+        {detail.isLatestRun && run.status === "error" && detail.job?.status === "error" ? (
+          <ActionForm action={retryPinterestSyncAction} fields={{ syncRunId }} className="mt-4">Retry sync</ActionForm>
+        ) : null}
+        {detail.job?.status === "queued" || detail.job?.status === "running" ? (
+          <ActionForm action={cancelPinterestSyncAction} fields={{ syncRunId }} buttonVariant="secondary" className="mt-4">Cancel sync</ActionForm>
+        ) : null}
+      </SettingsPanel>
+
+      <SettingsPanel title="Changed recipes" order={2}>
+        {detail.changes.length === 0 ? <EmptyNote>This sync did not change any recipes.</EmptyNote> : (
+          <ul className="divide-y divide-border">
+            {detail.changes.map((change) => (
+              <li key={change.syncRecipeChangeId} className="flex items-center gap-4 py-3 last:pb-0">
+                <div className="min-w-0 flex-1">
+                  {change.recipeExists ? (
+                    <AppTransitionLink
+                      href={`/settings/recipes/${change.recipeId}`}
+                      className="font-semibold underline-offset-4 hover:underline"
+                    >
+                      {change.title}
+                    </AppTransitionLink>
+                  ) : <p className="font-semibold">{change.title}</p>}
+                  <p className="text-sm text-muted-foreground"><LocalDateTime value={change.createdAt} /></p>
+                </div>
+                <Badge variant="secondary" className="shrink-0 capitalize">{change.changeType}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsPanel>
+    </>
+  );
 }

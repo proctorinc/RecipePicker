@@ -6,5 +6,5 @@ export const dynamic = "force-dynamic";
 
 export default async function ShoppingCartPage() {
   const cart = await getShoppingCartPage();
-  return <PageShell><ShoppingCart cart={cart} /></PageShell>;
+  return <PageShell className="max-w-none"><ShoppingCart cart={cart} /></PageShell>;
 }

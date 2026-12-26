@@ -18,7 +18,7 @@ export function HistoryEventDeleteButton({
   // Awaited here rather than in an effect: a successful delete can unmount this
   // button before an effect would run.
   function remove() {
-    if (isPending || !window.confirm("Remove this meal history entry?")) return;
+    if (isPending || !window.confirm("Remove this meal from the calendar?")) return;
     const formData = new FormData();
     formData.set("eventId", eventId);
     startTransition(async () => {
@@ -33,7 +33,7 @@ export function HistoryEventDeleteButton({
   }
 
   return (
-    <Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={remove}>
+    <Button type="button" variant="ghost" disabled={isPending} onClick={remove}>
       Remove
     </Button>
   );

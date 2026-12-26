@@ -1,18 +1,17 @@
+import type { CSSProperties } from "react";
+import { BookOpen, Carrot, House, Pin, ShieldCheck, Sparkles, UsersRound, WandSparkles } from "lucide-react";
+
 import { AppTransitionLink } from "@/components/app-transition-link";
-import { buttonVariants } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { getHouseholdAiConnectionSummary } from "@/lib/server/ai-provider";
+import { PageIntro } from "@/components/page-shell";
+import { SettingsChevron, SettingsLinkGroup, SettingsLinkRow, SettingsPanel } from "@/components/settings-panel";
+import { ThemeSwitch } from "@/components/theme";
+import { type AiConnectionStatus, getHouseholdAiConnectionSummary } from "@/lib/server/ai-provider";
 import { getCurrentUserAccess } from "@/lib/server/access";
 import { requireHouseholdContext } from "@/lib/server/auth";
-import { getPinterestConnectionSummary } from "@/lib/server/pinterest";
+import { type PinterestConnectionStatus, getPinterestConnectionSummary } from "@/lib/server/pinterest";
 import {
   getDashboardSummary,
+  getHouseholdMembersView,
   getStoredBoards,
 } from "@/lib/server/queries";
 
@@ -24,261 +23,108 @@ export default async function SettingsPage() {
     getCurrentUserAccess(),
   ]);
   const canManageIntegrations = context.role === "owner" || access.isActualAdmin;
-  const [summary, pinterestConnection, aiConnection, boards] =
-    await Promise.all([
-      canManageIntegrations ? getDashboardSummary() : Promise.resolve(null),
-      canManageIntegrations
-        ? getPinterestConnectionSummary(context.householdId)
-        : Promise.resolve(null),
-      canManageIntegrations
-        ? getHouseholdAiConnectionSummary(context.householdId)
-        : Promise.resolve(null),
-      canManageIntegrations ? getStoredBoards() : Promise.resolve([]),
-    ]);
-  const recipeAttentionCount = summary
-    ? summary.pendingRecipes + summary.failedRecipes + summary.reviewNeeded
-    : 0;
-  const ingredientAttentionCount = summary?.pendingIngredients ?? 0;
-  const syncedBoardCount = boards.filter((board) => board.syncEnabled).length;
-  const overviewItems = [
-    {
-      title: "My profile",
-      description: "Update your photo, name, email address, and account security.",
-      href: "/settings/profile",
-      ctaLabel: "Edit profile",
-      emphasized: true,
-    },
-    ...(canManageIntegrations
-      ? [
-          {
-            title: "Pinterest",
-            description: getPinterestDescription(
-              pinterestConnection!.status,
-              syncedBoardCount,
-            ),
-            href: "/settings/pinterest",
-            ctaLabel: getPinterestCta(
-              pinterestConnection!.status,
-              syncedBoardCount,
-            ),
-            emphasized:
-              pinterestConnection!.status !== "active" || syncedBoardCount === 0,
-          },
-          {
-            title: "AI",
-            description: getAiDescription(
-              aiConnection!.status,
-              aiConnection!.providerLabel,
-              aiConnection!.modelLabel,
-            ),
-            href: "/settings/ai",
-            ctaLabel: getAiCta(aiConnection!.status),
-            emphasized: aiConnection!.status !== "active",
-          },
-          {
-            title: "Recipes",
-            description:
-              recipeAttentionCount > 0
-                ? `${recipeAttentionCount} ${pluralize("recipe", recipeAttentionCount)} need review or have issues.`
-                : "No recipes need attention right now.",
-            href: "/settings/recipes",
-            ctaLabel:
-              recipeAttentionCount > 0 ? "Review recipes" : "Open recipes",
-            emphasized: recipeAttentionCount > 0,
-          },
-          {
-            title: "Ingredients",
-            description:
-              ingredientAttentionCount > 0
-                ? `${ingredientAttentionCount} ${pluralize("ingredient", ingredientAttentionCount)} need review.`
-                : "No ingredients need review right now.",
-            href: "/settings/ingredients",
-            ctaLabel:
-              ingredientAttentionCount > 0
-                ? "Review ingredients"
-                : "Open ingredients",
-            emphasized: ingredientAttentionCount > 0,
-          },
-        ]
-      : []),
-    ...(access.isPremium
-      ? [
-          {
-            title: "AI Recipe Picker",
-            description:
-              "Open the premium prompt-based carousel to steer recipes with AI.",
-            href: "/picker",
-            ctaLabel: "Open AI picker",
-            emphasized: true,
-          },
-        ]
-      : []),
-  ];
+  const [members, managed] = await Promise.all([
+    getHouseholdMembersView(),
+    canManageIntegrations ? getManagedSettings(context.householdId) : null,
+  ]);
+  const me = members.find((member) => member.isCurrentUser);
 
   return (
-    <div className="space-y-6">
-      <Card className="bg-white/90">
-        <CardHeader>
-          <CardTitle>Overview</CardTitle>
-          <CardDescription>
-            {overviewItems.length > 0
-              ? "Quick links for anything that still needs setup or review"
-              : "Manage your kitchen"}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 lg:grid-cols-2">
-          <OverviewItem
-            title="My Kitchen"
-            description={canManageIntegrations
-              ? "Update kitchen details and manage cooks"
-              : "See who cooks here or leave the kitchen"}
-            href="/settings/members"
-            ctaLabel="View"
-            emphasized={true}
-          />
-          {overviewItems.length > 0 &&
-            overviewItems.map((item) => (
-              <OverviewItem
-                key={item.title}
-                title={item.title}
-                description={item.description}
-                href={item.href}
-                ctaLabel={item.ctaLabel}
-                emphasized={item.emphasized}
-              />
-            ))}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
+    <>
+      <PageIntro title="Settings" />
 
-function OverviewItem({
-  title,
-  description,
-  href,
-  ctaLabel,
-  emphasized,
-}: {
-  title: string;
-  description: string;
-  href: string;
-  ctaLabel: string;
-  emphasized?: boolean;
-}) {
-  return (
-    <div
-      className={`flex flex-col gap-4 rounded-[24px] border px-5 py-5 sm:flex-row sm:items-center sm:justify-between ${
-        emphasized
-          ? "border-border/70 bg-secondary/35"
-          : "border-border/50 bg-secondary/15"
-      }`}
-    >
-      <div className="space-y-1">
-        <p className="font-medium">{title}</p>
-        <p className="text-sm text-muted-foreground">{description}</p>
-      </div>
       <AppTransitionLink
-        href={href}
-        className={buttonVariants({
-          variant: emphasized ? "default" : "outline",
-        })}
-        pendingClassName="opacity-75"
+        href="/settings/profile"
+        className="group flex animate-rise items-center gap-4 rounded-panel bg-card p-5 outline-none transition-opacity stagger focus-visible:ring-2 focus-visible:ring-ring active:opacity-60"
+        pendingClassName="opacity-60"
+        style={{ "--i": 1 } as CSSProperties}
       >
-        {ctaLabel}
+        <ProfilePhoto name={me?.name ?? "Me"} imageUrl={me?.imageUrl ?? null} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-2xl font-bold leading-tight">{me?.name ?? "My profile"}</span>
+          <span className="block text-muted-foreground">Photo, email and password</span>
+        </span>
+        <SettingsChevron />
       </AppTransitionLink>
-    </div>
+
+      <SettingsPanel title="Appearance" order={2}>
+        <ThemeSwitch className="max-w-md" />
+      </SettingsPanel>
+
+      <SettingsLinkGroup order={3}>
+        {canManageIntegrations ? (
+          <SettingsLinkRow href="/settings/members" icon={House} label="Kitchen" value={context.householdName} />
+        ) : null}
+        <SettingsLinkRow href="/settings/members#members" icon={UsersRound} label="Members" value={members.length} />
+        {managed ? (
+          <SettingsLinkRow href="/settings/pinterest" icon={Pin} label="Pinterest" {...describePinterest(managed.pinterest.status, managed.syncedBoardCount)} />
+        ) : null}
+      </SettingsLinkGroup>
+
+      {managed ? (
+        <SettingsLinkGroup order={4}>
+          <SettingsLinkRow href="/settings/ingredients" icon={Carrot} label="Ingredients" {...describeReviews(managed.ingredientReviews)} />
+          <SettingsLinkRow href="/settings/ai" icon={Sparkles} label="AI" {...describeAi(managed.ai.status, managed.ai.providerLabel)} />
+          <SettingsLinkRow href="/settings/recipes" icon={BookOpen} label="Recipes" {...describeReviews(managed.recipeReviews)} />
+        </SettingsLinkGroup>
+      ) : null}
+
+      {access.isPremium || access.isActualAdmin ? (
+        <SettingsLinkGroup order={5}>
+          {access.isPremium ? <SettingsLinkRow href="/picker" icon={WandSparkles} label="AI picker" /> : null}
+          {access.isActualAdmin ? <SettingsLinkRow href="/settings/admin" icon={ShieldCheck} label="Admin" /> : null}
+        </SettingsLinkGroup>
+      ) : null}
+    </>
   );
 }
 
-function getPinterestDescription(
-  status:
-    | "not_connected"
-    | "active"
-    | "expiring_soon"
-    | "expired"
-    | "reauthorization_required"
-    | "revoked",
-  syncedBoardCount: number,
-) {
-  if (status === "not_connected") {
-    return "Pinterest isn't connected yet.";
-  }
+async function getManagedSettings(householdId: string) {
+  const [summary, pinterest, ai, boards] = await Promise.all([
+    getDashboardSummary(),
+    getPinterestConnectionSummary(householdId),
+    getHouseholdAiConnectionSummary(householdId),
+    getStoredBoards(),
+  ]);
 
-  if (status !== "active") {
-    return "Pinterest needs attention before board sync can run normally.";
-  }
-
-  if (syncedBoardCount === 0) {
-    return "Pinterest is connected, but no boards are selected for sync yet.";
-  }
-
-  return `${syncedBoardCount} ${pluralize("board", syncedBoardCount)} ${syncedBoardCount === 1 ? "is" : "are"} set up for sync.`;
+  return {
+    pinterest,
+    ai,
+    syncedBoardCount: boards.filter((board) => board.syncEnabled).length,
+    recipeReviews: summary.pendingRecipes + summary.failedRecipes + summary.reviewNeeded,
+    ingredientReviews: summary.pendingIngredients,
+  };
 }
 
-function getPinterestCta(
-  status:
-    | "not_connected"
-    | "active"
-    | "expiring_soon"
-    | "expired"
-    | "reauthorization_required"
-    | "revoked",
-  syncedBoardCount: number,
-) {
-  if (status === "not_connected") {
-    return "Connect Pinterest";
+function ProfilePhoto({ name, imageUrl }: { name: string; imageUrl: string | null }) {
+  if (imageUrl) {
+    return (
+      // Clerk profile images are displayed as the cook's avatar.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={imageUrl} alt="" className="size-14 shrink-0 rounded-full object-cover" />
+    );
   }
 
-  if (status !== "active") {
-    return "Fix Pinterest";
-  }
-
-  if (syncedBoardCount === 0) {
-    return "Choose boards";
-  }
-
-  return "Open Pinterest";
+  return (
+    <span aria-hidden className="flex size-14 shrink-0 items-center justify-center rounded-full bg-primary text-2xl font-bold text-primary-foreground">
+      {name.charAt(0).toUpperCase()}
+    </span>
+  );
 }
 
-function getAiDescription(
-  status: "not_connected" | "active" | "test_failed" | "invalid",
-  providerLabel: string | null,
-  modelLabel: string | null,
-) {
-  if (status === "not_connected") {
-    return "AI isn't set up yet.";
-  }
-
-  if (status !== "active") {
-    return "AI needs attention before extraction and normalization can run normally.";
-  }
-
-  if (providerLabel && modelLabel) {
-    return `${providerLabel} is connected with ${modelLabel}.`;
-  }
-
-  if (providerLabel) {
-    return `${providerLabel} is connected.`;
-  }
-
-  return "AI is connected.";
+function describePinterest(status: PinterestConnectionStatus, syncedBoardCount: number) {
+  if (status === "not_connected") return { value: "Not connected" };
+  if (status !== "active") return { value: "Needs attention", needsAttention: true };
+  if (syncedBoardCount === 0) return { value: "Choose boards", needsAttention: true };
+  return { value: `${syncedBoardCount} ${syncedBoardCount === 1 ? "board" : "boards"}` };
 }
 
-function getAiCta(
-  status: "not_connected" | "active" | "test_failed" | "invalid",
-) {
-  if (status === "not_connected") {
-    return "Set up AI";
-  }
-
-  if (status !== "active") {
-    return "Fix AI";
-  }
-
-  return "Open AI";
+function describeAi(status: AiConnectionStatus, providerLabel: string | null) {
+  if (status === "not_connected") return { value: "Not set up" };
+  if (status !== "active") return { value: "Needs attention", needsAttention: true };
+  return { value: providerLabel ?? "Connected" };
 }
 
-function pluralize(word: string, count: number) {
-  return count === 1 ? word : `${word}s`;
+function describeReviews(count: number) {
+  return count > 0 ? { value: `${count.toLocaleString("en-US")} to review`, needsAttention: true } : { value: "All good" };
 }

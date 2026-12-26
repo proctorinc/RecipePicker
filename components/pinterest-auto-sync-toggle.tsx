@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
+import { Icon } from "@/components/ui/icon";
 import { Switch } from "@/components/ui/switch";
 import { setPinterestAutoSyncEnabledAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
@@ -48,14 +49,13 @@ export function PinterestAutoSyncToggle({
     <form
       ref={formRef}
       action={formAction}
-      className="rounded-[22px] border border-border/60 bg-secondary/20 px-5 py-4"
     >
       <div className="flex items-center justify-between gap-4">
-        <div className="space-y-1">
-          <label htmlFor={switchId} className="font-medium">
+        <div>
+          <label htmlFor={switchId} className="font-semibold">
             Automatic sync
           </label>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-[0.9375rem] text-muted-foreground">
             Keep this kitchen&apos;s Pinterest boards up to date.
           </p>
         </div>
@@ -98,7 +98,7 @@ function ToggleSwitch({
   return (
     <div className="flex items-center gap-3">
       {pending ? (
-        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        <Icon icon={Loader2} size="sm" className="animate-spin text-muted-foreground" />
       ) : null}
       <Switch
         id={id}

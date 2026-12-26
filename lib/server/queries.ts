@@ -2462,19 +2462,6 @@ async function loadRecipeTags(db: DatabaseHandle, householdId: string) {
   return await load();
 }
 
-export async function getRecipeTag(tagId: string): Promise<RecipeTagView | null> {
-  const context = await requireHouseholdContext();
-  const { db, sqlite } = await openDatabase();
-  try {
-    const tag = await db.query.recipeTags.findFirst({
-      where: (table, { and, eq }) => and(eq(table.tagId, tagId), eq(table.householdId, context.householdId)),
-    });
-    return tag ? { tagId: tag.tagId, name: tag.name } : null;
-  } finally {
-    await sqlite.close();
-  }
-}
-
 function getIngredientReviewCount(
   ingredients: Array<{ normalizationStatus: string }> | null | undefined,
 ) {

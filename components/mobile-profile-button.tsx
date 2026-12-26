@@ -3,44 +3,38 @@
 import { UserButton, useUser } from "@clerk/nextjs";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
+import { navItemClass, NavLabel } from "@/components/mobile-nav";
 
 export function MobileProfileButton({
   linksToSettings,
+  isActive = false,
 }: {
   linksToSettings: boolean;
+  isActive?: boolean;
 }) {
   const { isLoaded, user } = useUser();
 
   if (!linksToSettings) {
     return (
-      <div className="pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/55">
-        <UserButton
-          appearance={{
-            elements: {
-              userButtonAvatarBox: "h-10 w-10",
-            },
-          }}
-        />
+      <div className="flex size-[3.125rem] items-center justify-center">
+        <UserButton appearance={{ elements: { userButtonAvatarBox: "h-8 w-8" } }} />
       </div>
     );
   }
 
   return (
     <AppTransitionLink
-      href="/settings/profile"
-      aria-label="My profile"
-      title="My profile"
-      className="pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/55 transition hover:bg-secondary/80"
+      href="/settings"
+      aria-label="Settings and profile"
+      aria-current={isActive ? "page" : undefined}
+      className={navItemClass(isActive)}
     >
       {isLoaded && user ? (
-        <img
-          src={user.imageUrl}
-          alt="Your profile"
-          className="h-10 w-10 rounded-full object-cover"
-        />
+        <img src={user.imageUrl} alt="" className="size-7 shrink-0 rounded-full object-cover" />
       ) : (
-        <span className="h-10 w-10 animate-pulse rounded-full bg-muted" />
+        <span className="size-7 shrink-0 animate-pulse rounded-full bg-secondary" />
       )}
+      <NavLabel isActive={isActive}>Me</NavLabel>
     </AppTransitionLink>
   );
 }

@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState, useTransition, type FormEvent } from "react";
 import { useFormStatus } from "react-dom";
+import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { EmptyNote, Notice } from "@/components/settings-panel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { useCombobox } from "@/components/use-combobox";
@@ -48,23 +51,22 @@ export function IngredientReviewTable({
     if (result.status === "success") toast.success(result.message);
     else toast.error(result.message);
   });
-  if (!item) return <p className="text-sm text-muted-foreground">No ingredients are waiting for review.</p>;
+  if (!item) return <EmptyNote>Nothing to review.</EmptyNote>;
 
   return (
     <>
-      <div className="rounded-[24px] border border-border/60 bg-secondary/20 p-5">
-        <p className="font-medium">{remaining.length} ingredient{remaining.length === 1 ? "" : "s"} waiting on this page</p>
-        <p className="mt-1 text-sm text-muted-foreground">Review one at a time. Accept a good parse, adjust it, or mark it as not an ingredient.</p>
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <form action={parseAction}>
-            <input type="hidden" name="page" value={page} />
-            {recipeId ? <input type="hidden" name="recipeId" value={recipeId} /> : null}
-            <ParsePageButton aiEnabled={aiEnabled} />
-          </form>
-          <Button variant="outline" onClick={() => { setReviewedCount(0); setOpen(true); }}>Review next ingredient</Button>
-        </div>
-        {!aiEnabled ? <p className="mt-3 text-sm text-muted-foreground">AI parsing needs an active shared connection. <Link className="underline underline-offset-4" href="/settings/ai">Set up AI</Link></p> : null}
+      <p>
+        {remaining.length} ingredient{remaining.length === 1 ? "" : "s"} on this page. Accept each one, fix it, or mark it as not an ingredient.
+      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button onClick={() => { setReviewedCount(0); setOpen(true); }}>Review next ingredient</Button>
+        <form action={parseAction}>
+          <input type="hidden" name="page" value={page} />
+          {recipeId ? <input type="hidden" name="recipeId" value={recipeId} /> : null}
+          <ParsePageButton aiEnabled={aiEnabled} />
+        </form>
       </div>
+      {!aiEnabled ? <p className="mt-3 text-[0.9375rem] text-muted-foreground">Parsing with AI needs a connection. <Link className="font-medium text-foreground underline underline-offset-4" href="/settings/ai">Set up AI</Link></p> : null}
       <IngredientReviewDialog
         item={item}
         open={open}
@@ -97,7 +99,7 @@ export function IngredientReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[min(94vw,44rem)] max-h-[88vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{item.recipeTitle}</DialogDescription>
@@ -136,23 +138,40 @@ function IngredientReviewForm({ item, onDone }: {
     });
   }
 
-  return <form onSubmit={submit} className="space-y-5">
+  return <form onSubmit={submit} className="mt-5 space-y-5">
     <input type="hidden" name="ingredientId" value={item.ingredientId} />
     <input type="hidden" name="recipeId" value={item.recipeId} />
     <input type="hidden" name="canonicalIngredientId" value={canonicalIngredientId} />
     <input type="hidden" name="measurementsJson" value={JSON.stringify(measurements.map(({ amountText, unit }) => ({ amountText, unit })))} />
-    <div className="rounded-2xl border border-border bg-secondary/20 p-4">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Original recipe text</p>
-      <p className="mt-2 font-medium">{item.originalText}</p>
-      {item.sourceUrl ? <a className="mt-2 inline-block text-sm underline underline-offset-4" target="_blank" rel="noreferrer" href={item.sourceUrl}>Open recipe source</a> : null}
+    <div className="rounded-tile bg-secondary p-4">
+      <p className="text-sm text-muted-foreground">In the recipe</p>
+      <p className="mt-0.5 text-lg font-semibold leading-snug">{item.originalText}</p>
+      {item.sourceUrl ? <a className="mt-1 inline-flex min-h-11 items-center text-[0.9375rem] underline underline-offset-4" target="_blank" rel="noreferrer" href={item.sourceUrl}>Open recipe source</a> : null}
     </div>
-    {item.aiParseOutcome === "not_ingredient" || item.aiParseOutcome === "unresolved" ? <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm"><p className="font-medium">AI feedback: {item.aiParseOutcome === "not_ingredient" ? "This may not be an ingredient" : "This does not fit the ingredient fields cleanly"}</p><p className="mt-1 text-muted-foreground">{item.aiParseReason ?? "The AI did not provide a reason."}</p><p className="mt-2 text-muted-foreground">You can correct and accept it, or mark it as not an ingredient.</p></div> : null}
-    <div className="space-y-3">
-      <div><p className="font-medium">What we extracted</p><p className="text-sm text-muted-foreground">Correct any field that looks wrong, then accept it.</p></div>
+    {item.aiParseOutcome === "not_ingredient" || item.aiParseOutcome === "unresolved" ? (
+      <Notice tone="warning">
+        <p className="font-semibold">{item.aiParseOutcome === "not_ingredient" ? "AI thinks this may not be an ingredient" : "AI could not fit this into the fields"}</p>
+        <p className="mt-1">{item.aiParseReason ?? "It did not give a reason."}</p>
+      </Notice>
+    ) : null}
+    <div className="space-y-4">
       <div className="space-y-2">
-        <p className="text-sm font-medium">Measurements</p>
-        {measurements.map((measurement, index) => <div key={measurement.id} className="grid grid-cols-[1fr_1fr_auto] gap-2"><Input value={measurement.amountText} onChange={(event) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, amountText: event.target.value } : entry))} placeholder="e.g. 2" aria-label={`Amount ${index + 1}`} /><MeasurementSearch value={measurement.unit} onChange={(unit) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, unit } : entry))} /><Button type="button" variant="ghost" size="sm" aria-label={`Remove measurement ${index + 1}`} onClick={() => setMeasurements((current) => current.filter((entry) => entry.id !== measurement.id))}>Remove</Button></div>)}
-        <Button type="button" variant="outline" size="sm" onClick={() => setMeasurements((current) => [...current, { id: crypto.randomUUID(), amountText: "", amountValue: null, amountMaxValue: null, unit: "" }])}>Add measurement</Button>
+        {measurements.map((measurement, index) => (
+          <div key={measurement.id} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_2.75rem] items-start gap-2">
+            <label className="block space-y-2">
+              <span className="font-medium">Amount</span>
+              <Input value={measurement.amountText} onChange={(event) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, amountText: event.target.value } : entry))} placeholder="2" aria-label={`Amount ${index + 1}`} />
+            </label>
+            <MeasurementSearch value={measurement.unit} onChange={(unit) => setMeasurements((current) => current.map((entry) => entry.id === measurement.id ? { ...entry, unit } : entry))} />
+            <Button type="button" variant="ghost" size="icon" className="mt-[2.125rem]" aria-label={`Remove measurement ${index + 1}`} onClick={() => setMeasurements((current) => current.filter((entry) => entry.id !== measurement.id))}>
+              <Icon icon={Trash2} size="md" />
+            </Button>
+          </div>
+        ))}
+        <Button type="button" variant="secondary" onClick={() => setMeasurements((current) => [...current, { id: crypto.randomUUID(), amountText: "", amountValue: null, amountMaxValue: null, unit: "" }])}>
+          <Icon icon={Plus} size="sm" />
+          Add measurement
+        </Button>
       </div>
       <IngredientSearch
         value={ingredientText}
@@ -162,9 +181,9 @@ function IngredientReviewForm({ item, onDone }: {
       />
       <Field label="Notes (optional)" name="notes" value={notes} onChange={setNotes} placeholder="e.g. finely chopped" />
     </div>
-    <div className="flex flex-wrap gap-3">
-      <Button type="submit" name="action" value="accept" disabled={isPending}>Accept{hasChanges ? " with changes" : ""}</Button>
-      <Button type="submit" name="action" value="reject" variant="outline" formNoValidate disabled={isPending}>Not an ingredient</Button>
+    <div className="flex flex-col gap-2 sm:flex-row">
+      <Button size="lg" type="submit" name="action" value="accept" disabled={isPending}>Accept{hasChanges ? " with changes" : ""}</Button>
+      <Button size="lg" type="submit" name="action" value="reject" variant="secondary" formNoValidate disabled={isPending}>Not an ingredient</Button>
     </div>
   </form>;
 }
@@ -174,7 +193,7 @@ function serializeFields(measurements: Array<{ amountText: string; unit: string 
 }
 
 function Field({ label, name, value, onChange, placeholder, required = false }: { label: string; name: string; value: string; onChange: (value: string) => void; placeholder: string; required?: boolean }) {
-  return <label className="space-y-2"><span className="text-sm font-medium">{label}</span><Input name={name} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} required={required} /></label>;
+  return <label className="block space-y-2"><span className="font-medium">{label}</span><Input name={name} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} required={required} /></label>;
 }
 
 function IngredientSearch({
@@ -214,8 +233,8 @@ function IngredientSearch({
     return () => { controller.abort(); window.clearTimeout(timeout); };
   }, [value]);
 
-  return <label className="relative space-y-2">
-    <span className="text-sm font-medium">What is the ingredient?</span>
+  return <label className="relative block space-y-2">
+    <span className="font-medium">What is the ingredient?</span>
     <Input
       name="ingredientText"
       value={value}
@@ -225,13 +244,13 @@ function IngredientSearch({
       aria-label="What is the ingredient?"
       {...combobox.inputProps}
     />
-    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
-      {matches.map((option, index) => <button key={option.canonicalIngredientId} type="button" {...combobox.getOptionProps(index)} className={cn("block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary", (combobox.activeIndex >= 0 ? index === combobox.activeIndex : canonicalIngredientId === option.canonicalIngredientId) && "bg-secondary")}>
+    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full animate-menu-in overflow-y-auto rounded-tile border border-input bg-popover p-1">
+      {matches.map((option, index) => <button key={option.canonicalIngredientId} type="button" {...combobox.getOptionProps(index)} className={cn("block min-h-11 w-full rounded-tile px-3 py-2 text-left hover:bg-secondary", (combobox.activeIndex >= 0 ? index === combobox.activeIndex : canonicalIngredientId === option.canonicalIngredientId) && "bg-secondary")}>
         {option.displayName}{option.parentDisplayName ? <span className="text-muted-foreground"> · {option.parentDisplayName}</span> : null}
       </button>)}
-      {!matches.length && value.trim() ? <p className="px-3 py-2 text-sm text-muted-foreground">No matching ingredient. “{value.trim()}” will be saved as a new ingredient.</p> : null}
+      {!matches.length && value.trim() ? <p className="px-3 py-2 text-[0.9375rem] text-muted-foreground">No matching ingredient. “{value.trim()}” will be saved as a new ingredient.</p> : null}
     </div> : null}
-    {canonicalIngredientId ? <span className="text-xs text-muted-foreground">Matches an existing ingredient</span> : null}
+    {canonicalIngredientId ? <span className="text-sm text-muted-foreground">Matches an existing ingredient</span> : null}
   </label>;
 }
 
@@ -246,30 +265,30 @@ function MeasurementSearch({ value, onChange }: { value: string; onChange: (valu
   });
   const hasExactMatch = matches.some((option) => option.value === value.trim().toLowerCase() || option.aliases.includes(value.trim().toLowerCase()));
 
-  return <label className="relative space-y-2">
-    <span className="text-sm font-medium">Measurement</span>
+  return <label className="relative block space-y-2">
+    <span className="font-medium">Measurement</span>
     <Input
       name="unit"
       value={value}
       onChange={(event) => onChange(event.target.value)}
-      placeholder="Search measurements, e.g. cup"
+      placeholder="cup"
       aria-label="Measurement"
       {...combobox.inputProps}
     />
-    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
-      {matches.map((option, index) => <button key={option.value} type="button" {...combobox.getOptionProps(index)} className={cn("block w-full rounded-md px-3 py-2 text-left text-sm hover:bg-secondary", index === combobox.activeIndex && "bg-secondary")}>
+    {combobox.isOpen ? <div {...combobox.listProps} className="absolute z-10 mt-1 max-h-56 w-full animate-menu-in overflow-y-auto rounded-tile border border-input bg-popover p-1">
+      {matches.map((option, index) => <button key={option.value} type="button" {...combobox.getOptionProps(index)} className={cn("block min-h-11 w-full rounded-tile px-3 py-2 text-left hover:bg-secondary", index === combobox.activeIndex && "bg-secondary")}>
         {option.label}<span className="ml-2 text-muted-foreground">{option.aliases.join(", ")}</span>
       </button>)}
-      {!matches.length && value.trim() ? <p className="px-3 py-2 text-sm text-muted-foreground">No matching measurement. “{value.trim()}” will be saved as a new measurement.</p> : null}
+      {!matches.length && value.trim() ? <p className="px-3 py-2 text-[0.9375rem] text-muted-foreground">No matching measurement. “{value.trim()}” will be saved as a new measurement.</p> : null}
     </div> : null}
-    {!hasExactMatch && value.trim() ? <span className="text-xs text-muted-foreground">New measurement</span> : null}
+    {!hasExactMatch && value.trim() ? <span className="text-sm text-muted-foreground">New measurement</span> : null}
   </label>;
 }
 
 function ParsePageButton({ aiEnabled }: { aiEnabled: boolean }) {
   const { pending } = useFormStatus();
 
-  return <Button type="submit" disabled={!aiEnabled || pending}>
-    {pending ? "Parsing with AI..." : "Parse current page with AI"}
+  return <Button type="submit" variant="secondary" disabled={!aiEnabled || pending}>
+    {pending ? "Parsing with AI..." : "Parse this page with AI"}
   </Button>;
 }

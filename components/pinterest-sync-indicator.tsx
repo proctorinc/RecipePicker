@@ -24,7 +24,7 @@ export function PinterestSyncIndicator({ initialRun }: { initialRun: SyncRun | n
     const root = document.documentElement;
     root.style.setProperty(
       "--pinterest-sync-indicator-height",
-      run?.status === "running" ? "1.25rem" : "0px",
+      run?.status === "running" ? "2.5rem" : "0px",
     );
 
     return () => {
@@ -61,25 +61,23 @@ export function PinterestSyncIndicator({ initialRun }: { initialRun: SyncRun | n
 
   return (
     <>
-      <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top)+4rem)] z-40 h-5 bg-primary text-primary-foreground shadow-sm md:top-[4.75rem]">
+      <div className="fixed inset-x-0 top-[var(--shell-top)] z-40 flex justify-center">
         <button
           aria-describedby="pinterest-sync-tooltip"
           aria-label={`Pinterest is syncing: ${progressLabel}. Show details.`}
           aria-expanded={tooltipOpen}
-          className="group relative flex h-full w-full items-center justify-center overflow-visible text-[10px] font-medium leading-none"
+          className="relative h-8 animate-fade rounded-full bg-card text-foreground outline-none before:absolute before:-inset-x-2 before:-inset-y-1.5 focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setTooltipOpen((open) => !open)}
           onMouseEnter={() => setTooltipOpen(true)}
           onMouseLeave={() => setTooltipOpen(false)}
           type="button"
         >
-          <span className="absolute inset-y-0 left-0 bg-primary-foreground/20 transition-[width] duration-300" style={{ width: `${percentComplete}%` }} />
-          <span className="relative flex items-center gap-1 drop-shadow-sm">
-            <span aria-hidden="true" className="flex h-3 w-3 items-center justify-center rounded-full bg-primary-foreground text-[9px] font-bold leading-none text-primary">P</span>
-            <span>{isAutoSync ? "Syncing new pins" : expectedPinCount === null ? `${display.processedPinCount} pins` : `${percentComplete}% · ${display.processedPinCount}/${expectedPinCount}`}</span>
+          <span className="relative flex h-full items-center overflow-hidden rounded-full px-4 text-sm font-medium tabular-nums">
+            <span className="absolute inset-y-0 left-0 bg-secondary transition-[width] duration-500 ease-kitchen" style={{ width: `${percentComplete}%` }} />
+            <span className="relative">{isAutoSync ? "Syncing new pins" : expectedPinCount === null ? `Syncing pins, ${display.processedPinCount} so far` : `Syncing pins, ${percentComplete}%`}</span>
           </span>
-          {timeRemaining ? <span className="absolute right-2 text-primary-foreground/60">{timeRemaining}</span> : null}
           <span
-            className={`absolute top-full mt-1 w-max max-w-[calc(100vw-2rem)] rounded-md bg-foreground px-2.5 py-2 text-left text-xs font-normal leading-4 text-background shadow-lg transition-opacity ${tooltipOpen ? "opacity-100" : "pointer-events-none opacity-0"}`}
+            className={`absolute left-1/2 top-full mt-1.5 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-tile bg-foreground px-4 py-2.5 text-left text-sm font-normal text-background transition-opacity ${tooltipOpen ? "opacity-100" : "pointer-events-none opacity-0"}`}
             id="pinterest-sync-tooltip"
             role="tooltip"
           >
@@ -87,7 +85,8 @@ export function PinterestSyncIndicator({ initialRun }: { initialRun: SyncRun | n
           </span>
         </button>
       </div>
-      <div aria-hidden="true" className="h-5" />
+      {/* Same height as the variable, which `.bleed` pulls back in one go. */}
+      <div aria-hidden="true" className="h-[var(--pinterest-sync-indicator-height)]" />
     </>
   );
 }

@@ -6,7 +6,9 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import type { ActionState } from "@/lib/actions/types";
 
@@ -92,40 +94,38 @@ export function AiSettingsForm({
     <form onSubmit={submit} className="grid gap-4">
       <div className="grid gap-4 md:grid-cols-2">
         <Field label="Provider">
-          <select
+          <Select
             name="provider"
             value={provider}
             onChange={(event) => {
               setProvider(event.target.value);
               setApiKey("");
             }}
-            className="flex h-12 w-full rounded-full border border-border bg-background/90 px-5 py-3 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
           >
             {providerOptions.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="Model">
-          <select
+          <Select
             name="model"
             value={model}
             onChange={(event) => setModel(event.target.value)}
-            className="flex h-12 w-full rounded-full border border-border bg-background/90 px-5 py-3 text-sm shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
           >
             {providerModels.map((option) => (
               <option key={option.id} value={option.id}>
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
       </div>
 
       {providerModels.length > 0 ? (
-        <p className="rounded-[20px] bg-secondary/35 px-4 py-3 text-sm text-muted-foreground">
+        <p className="text-[0.9375rem] text-muted-foreground">
           {providerModels.find((option) => option.id === model)?.description}
         </p>
       ) : null}
@@ -146,13 +146,13 @@ export function AiSettingsForm({
         />
       </Field>
       {storedKeyProvider && !canKeepStoredKey ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="text-[0.9375rem] text-muted-foreground">
           The saved key belongs to a different provider. Enter a new key for{" "}
           {providerLabel}; it replaces the saved one.
         </p>
       ) : null}
 
-      <div className="flex justify-end">
+      <div>
         <SubmitButton pending={isPending}>Save and test connection</SubmitButton>
       </div>
     </form>
@@ -167,7 +167,7 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <label className="grid gap-2 text-sm font-medium text-foreground">
+    <label className="grid gap-2 font-medium">
       <span>{label}</span>
       {children}
     </label>
@@ -182,8 +182,8 @@ function SubmitButton({
   children: ReactNode;
 }) {
   return (
-    <Button type="submit" variant="default" disabled={pending}>
-      {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+    <Button type="submit" disabled={pending}>
+      {pending ? <Icon icon={Loader2} size="sm" className="animate-spin" /> : null}
       {children}
     </Button>
   );

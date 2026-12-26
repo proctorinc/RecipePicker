@@ -5,9 +5,8 @@ import Link from "next/link";
 
 import { ActionForm } from "@/components/action-form";
 import { LocalDateTime } from "@/components/local-date-time";
-import { PageIntro, PageShell } from "@/components/page-shell";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { WelcomeScreen } from "@/components/welcome-screen";
 import { joinHouseholdInviteAction } from "@/lib/actions/operations";
 import { getHouseholdInvitePreview } from "@/lib/server/auth";
 
@@ -28,14 +27,14 @@ export default async function JoinHouseholdPage({ params }: { params: Promise<{ 
   if (invite.status === "ready") {
     return (
       <JoinCard
-        title={invite.householdName}
+        title={`Join ${invite.householdName}`}
         description={<>This link expires on <LocalDateTime value={invite.expiresAt} />.</>}
       >
-        <p className="text-sm text-muted-foreground">
-          Joining this kitchen will give you access to the same synced boards, recipes, and Pinterest connection state.
+        <p>
+          You'll share its recipes, boards and Pinterest connection.
           {invite.currentHouseholdName ? ` You will leave ${invite.currentHouseholdName}.` : null}
         </p>
-        <ActionForm action={joinHouseholdInviteAction} fields={{ inviteToken }} buttonVariant="default">
+        <ActionForm action={joinHouseholdInviteAction} fields={{ inviteToken }} buttonSize="lg" buttonClassName="w-full">
           Join kitchen
         </ActionForm>
       </JoinCard>
@@ -49,7 +48,7 @@ export default async function JoinHouseholdPage({ params }: { params: Promise<{ 
   };
   return (
     <JoinCard title={titles[invite.status]} description={invite.message}>
-      <Button asChild>
+      <Button asChild size="lg" className="w-full">
         <Link href="/" prefetch={false}>Go to my kitchen</Link>
       </Button>
     </JoinCard>
@@ -58,20 +57,14 @@ export default async function JoinHouseholdPage({ params }: { params: Promise<{ 
 
 function JoinCard({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
   return (
-    <main className="min-h-screen px-4 py-8 sm:px-6 sm:py-12">
-      <PageShell>
-        <PageIntro
-          title="Join shared kitchen"
-          description="Accept an invite to share one Pinterest-backed recipe space with another cook."
-        />
-        <Card className="max-w-2xl bg-white/90">
-          <CardHeader>
-            <CardTitle>{title}</CardTitle>
-            <CardDescription>{description}</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">{children}</CardContent>
-        </Card>
-      </PageShell>
-    </main>
+    <WelcomeScreen>
+      <section className="w-full max-w-md space-y-5 rounded-panel bg-card p-6 text-center">
+        <div className="space-y-2">
+          <h1 className="text-[2.125rem] font-bold leading-[1.08]">{title}</h1>
+          <p className="text-muted-foreground">{description}</p>
+        </div>
+        {children}
+      </section>
+    </WelcomeScreen>
   );
 }

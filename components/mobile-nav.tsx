@@ -1,43 +1,19 @@
 "use client";
 
-import {
-  Calendar,
-  ShoppingCart,
-  LayoutDashboard,
-  Tag,
-} from "lucide-react";
-import { usePathname } from "next/navigation";
+import type { ReactNode } from "react";
+import { CalendarDays, House, type LucideIcon, ShoppingCart, Tag } from "lucide-react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { MobileProfileButton } from "@/components/mobile-profile-button";
+import { SlidingNav, useNavPathname } from "@/components/sliding-nav";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
-const navItems = [
-  {
-    href: "/shopping-cart",
-    label: "Shopping cart",
-    icon: ShoppingCart,
-    matches: (pathname: string) => pathname.startsWith("/shopping-cart"),
-  },
-  {
-    href: "/tags",
-    label: "Tags",
-    icon: Tag,
-    matches: (pathname: string) => pathname.startsWith("/tags"),
-  },
-  {
-    href: "/",
-    label: "Feed",
-    icon: LayoutDashboard,
-    matches: (pathname: string) => pathname === "/",
-  },
-  {
-    href: "/history",
-    label: "History",
-    icon: Calendar,
-    matches: (pathname: string) => pathname.startsWith("/history"),
-  },
+const navItems: Array<{ href: string; label: string; icon: LucideIcon }> = [
+  { href: "/shopping-cart", label: "Shopping", icon: ShoppingCart },
+  { href: "/tags", label: "Collections", icon: Tag },
+  { href: "/", label: "Recipes", icon: House },
+  { href: "/history", label: "Calendar", icon: CalendarDays },
 ];
 
 export function MobileNav({
@@ -45,44 +21,53 @@ export function MobileNav({
 }: {
   profileLinksToSettings?: boolean;
 }) {
-  const pathname = usePathname();
+  const pathname = useNavPathname();
 
   return (
-    <nav className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 px-4 md:hidden">
-      <div className="mx-auto flex w-full max-w-sm items-center justify-between gap-2 rounded-full bg-background/65 p-2 shadow-[0_18px_40px_rgba(73,49,31,0.14)] backdrop-blur-sm">
-        {navItems.map((item) => {
-          const isActive = item.matches(pathname);
-          const NavIcon = item.icon;
-
-          return (
-            <AppTransitionLink
-              key={item.href}
-              href={item.href}
-              aria-current={isActive ? "page" : undefined}
-              aria-label={item.label}
-              title={item.label}
-              className={cn(
-                "pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full text-muted-foreground transition",
-                isActive
-                  ? "bg-primary/95 text-primary-foreground shadow-sm"
-                  : "bg-white/55 hover:bg-secondary/80 hover:text-foreground",
-              )}
-            >
-              <span
-                className={cn(
-                  "flex shrink-0 h-12 w-12 items-center justify-center rounded-full transition",
-                  isActive
-                    ? "border-white/20 bg-white/10"
-                    : "border-border/70 bg-white/75",
-                )}
+    <>
+      <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 bottom-0 z-30 h-32 bg-gradient-to-t from-background from-20% to-transparent md:hidden" />
+      <nav aria-label="Main" className="fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-40 md:hidden">
+        <SlidingNav className="mx-auto h-[4.125rem] max-w-md justify-between rounded-full bg-card px-2 shadow-control">
+          {navItems.map((item) => {
+            const isActive = item.href === "/" ? ["/recipe", "/picker"].some((path) => pathname.startsWith(path)) || pathname === "/" : pathname.startsWith(item.href);
+            return (
+              <AppTransitionLink
+                key={item.href}
+                href={item.href}
+                aria-current={isActive ? "page" : undefined}
+                aria-label={item.label}
+                className={navItemClass(isActive)}
               >
-                <Icon icon={NavIcon} size="lg" />
-              </span>
-            </AppTransitionLink>
-          );
-        })}
-        <MobileProfileButton linksToSettings={profileLinksToSettings} />
-      </div>
-    </nav>
+                <Icon icon={item.icon} size="lg" />
+                <NavLabel isActive={isActive}>{item.label}</NavLabel>
+              </AppTransitionLink>
+            );
+          })}
+          <MobileProfileButton linksToSettings={profileLinksToSettings} isActive={pathname.startsWith("/settings")} />
+        </SlidingNav>
+      </nav>
+    </>
+  );
+}
+
+export function navItemClass(isActive: boolean) {
+  return cn(
+    "press relative z-10 flex h-[3.125rem] min-w-11 shrink-0 items-center justify-center rounded-full outline-none transition-[padding,color] duration-300 ease-kitchen focus-visible:ring-2 focus-visible:ring-ring",
+    isActive ? "px-4 text-primary-foreground max-[349px]:px-2.5" : "px-2.5 text-muted-foreground",
+  );
+}
+
+/** The label opens sideways beside its icon. */
+export function NavLabel({ isActive, children }: { isActive: boolean; children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid text-[0.9375rem] font-semibold max-[374px]:text-[0.8125rem] max-[349px]:hidden transition-[grid-template-columns,opacity,margin] duration-300 ease-kitchen",
+        isActive ? "ml-2 grid-cols-[1fr] opacity-100" : "ml-0 grid-cols-[0fr] opacity-0",
+      )}
+    >
+      <span className="overflow-hidden whitespace-nowrap">{children}</span>
+    </span>
   );
 }

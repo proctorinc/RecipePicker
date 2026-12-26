@@ -5,8 +5,10 @@ import { useEffect, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { toast } from "sonner";
 
+import { EmptyNote } from "@/components/settings-panel";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import {
   Dialog,
   DialogContent,
@@ -49,23 +51,24 @@ export function BoardSyncPicker({ boards }: { boards: BoardSyncSummary[] }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button aria-label="Add Pinterest board" size="icon" title="Add board" type="button">
-          <Plus className="h-5 w-5" />
+        <Button aria-label="Add Pinterest board" type="button">
+          <Icon icon={Plus} size="sm" />
+          Add
         </Button>
       </DialogTrigger>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[min(92vw,34rem)] flex-col p-5 sm:p-6">
-        <DialogHeader className="shrink-0 pr-8">
+      <DialogContent>
+        <DialogHeader>
           <DialogTitle>Add a board</DialogTitle>
           <DialogDescription>
             Choose a Pinterest board to include in automatic syncs.
           </DialogDescription>
         </DialogHeader>
-        <form action={formAction} className="mt-5 flex min-h-0 flex-1 flex-col gap-4">
+        <form action={formAction} className="mt-5 space-y-4">
           <input name="boardId" type="hidden" value={selectedBoard?.boardId ?? ""} />
           <input name="boardName" type="hidden" value={selectedBoard?.name ?? ""} />
           <input name="syncEnabled" type="hidden" value="true" />
           {availableBoards.length > 0 ? (
-            <div aria-label="Available Pinterest boards" className="max-h-[min(50vh,22rem)] space-y-2 overflow-y-auto pr-1" role="listbox">
+            <div aria-label="Available Pinterest boards" className="max-h-[50dvh] space-y-1 overflow-y-auto p-0.5" role="listbox">
               {availableBoards.map((board) => {
                 const selected = board.boardId === selectedBoardId;
                 const boardName = board.name ?? board.boardId;
@@ -74,10 +77,10 @@ export function BoardSyncPicker({ boards }: { boards: BoardSyncSummary[] }) {
                   <button
                     aria-selected={selected}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-2xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex min-h-14 w-full items-center gap-3 rounded-tile px-4 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                       selected
-                        ? "border-primary bg-primary/10"
-                        : "border-border/60 hover:border-primary/40 hover:bg-secondary/40",
+                        ? "bg-primary text-primary-foreground"
+                        : "hover:bg-secondary",
                     )}
                     key={board.boardId}
                     onClick={() => setSelectedBoardId(board.boardId)}
@@ -85,18 +88,16 @@ export function BoardSyncPicker({ boards }: { boards: BoardSyncSummary[] }) {
                     type="button"
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{boardName}</span>
-                      {board.name ? <span className="block truncate text-xs text-muted-foreground">{board.boardId}</span> : null}
+                      <span className="block truncate font-semibold">{boardName}</span>
+                      {board.name ? <span className={cn("block truncate text-sm", !selected && "text-muted-foreground")}>{board.boardId}</span> : null}
                     </span>
-                    {selected ? <Check aria-hidden="true" className="h-5 w-5 shrink-0 text-primary" /> : null}
+                    {selected ? <Icon icon={Check} size="md" className="animate-pop" /> : null}
                   </button>
                 );
               })}
             </div>
           ) : (
-            <p className="rounded-2xl border border-dashed border-border/60 px-4 py-8 text-center text-sm text-muted-foreground">
-              All available Pinterest boards are already syncing.
-            </p>
+            <EmptyNote>All your Pinterest boards are already syncing.</EmptyNote>
           )}
           <PickerSubmitButton disabled={!selectedBoard} />
         </form>
@@ -109,8 +110,8 @@ function PickerSubmitButton({ disabled }: { disabled: boolean }) {
   const { pending } = useFormStatus();
 
   return (
-    <Button className="w-full" type="submit" disabled={pending || disabled}>
-      {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+    <Button size="lg" className="w-full" type="submit" disabled={pending || disabled}>
+      {pending ? <Icon icon={Loader2} size="sm" className="animate-spin" /> : null}
       Add board
     </Button>
   );

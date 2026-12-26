@@ -6,10 +6,22 @@ import {
   buildFeedLoadingSkeletons,
   getFeedColumnCount,
   getFeedPrefetchTriggerIndex,
+  splitFeedLead,
 } from "@/lib/feed-layout";
 import type { FeedPinCard } from "@/types/view-models";
 
 describe("feed layout helpers", () => {
+  it("takes the first recipe with a photo and a title out of the grid", () => {
+    const withoutPhoto = { ...makeCard("recipe_a", "pin_a"), imageUrl: null };
+    const withPhoto = { ...makeCard("recipe_b", "pin_b"), imageUrl: "https://example.com/b.jpg" };
+    const last = makeCard("recipe_c", "pin_c");
+    const items = [withoutPhoto, withPhoto, last];
+
+    expect(splitFeedLead(items, true)).toEqual({ lead: withPhoto, gridItems: [withoutPhoto, last] });
+    expect(splitFeedLead(items, false)).toEqual({ lead: null, gridItems: items });
+    expect(splitFeedLead([withoutPhoto], true)).toEqual({ lead: null, gridItems: [withoutPhoto] });
+  });
+
   it("distributes initial items into stable columns", () => {
     const columns = buildFeedColumns(
       [

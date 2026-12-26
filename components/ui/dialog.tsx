@@ -4,6 +4,7 @@ import type * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 
+import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
 export const Dialog = DialogPrimitive.Root;
@@ -12,16 +13,17 @@ export const DialogPortal = DialogPrimitive.Portal;
 export const DialogClose = DialogPrimitive.Close;
 
 export function DialogOverlay({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
-  return <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-black/45 backdrop-blur-sm", className)} {...props} />;
+  return <DialogPrimitive.Overlay className={cn("fixed inset-0 z-50 bg-[rgb(23_16_12/0.6)] data-[state=closed]:animate-fade-out data-[state=open]:animate-fade", className)} {...props} />;
 }
 
+/** A sheet that slides up on phones, a centred panel from `sm` up. Set widths with `sm:max-w-*`. */
 export function DialogContent({ className, children, onEscapeKeyDown, ...props }: React.ComponentProps<typeof DialogPrimitive.Content>) {
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[32px] border border-border bg-background p-6 shadow-soft",
+          "fixed inset-x-0 bottom-0 z-50 max-h-[calc(100dvh-3rem)] w-full overflow-y-auto overscroll-contain rounded-t-panel bg-popover p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-popover-foreground outline-none data-[state=closed]:animate-sheet-out data-[state=open]:animate-sheet-in sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[calc(100dvh-2rem)] sm:max-w-[34rem] sm:rounded-panel sm:p-6 sm:data-[state=closed]:animate-dialog-out sm:data-[state=open]:animate-dialog-in",
           className,
         )}
         onEscapeKeyDown={(event) => {
@@ -32,8 +34,8 @@ export function DialogContent({ className, children, onEscapeKeyDown, ...props }
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-full p-2 text-muted-foreground transition hover:bg-muted">
-          <X className="h-4 w-4" />
+        <DialogPrimitive.Close className="press absolute right-3 top-3 flex size-11 items-center justify-center rounded-full bg-secondary text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <Icon icon={X} size="md" />
           <span className="sr-only">Close</span>
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
@@ -42,11 +44,11 @@ export function DialogContent({ className, children, onEscapeKeyDown, ...props }
 }
 
 export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col space-y-2 text-left", className)} {...props} />;
+  return <div className={cn("flex flex-col space-y-1.5 pr-12 text-left", className)} {...props} />;
 }
 
 export function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
-  return <DialogPrimitive.Title className={cn("font-serif text-2xl font-semibold", className)} {...props} />;
+  return <DialogPrimitive.Title className={cn("text-2xl font-bold leading-tight", className)} {...props} />;
 }
 
 export function DialogDescription({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Description>) {

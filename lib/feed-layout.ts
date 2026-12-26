@@ -12,6 +12,10 @@ export type FeedSkeletonItem = {
   aspectVariant: FeedCardAspectVariant;
 };
 
+/** Shared by the lead photo and its skeleton, so the page keeps its height while loading. */
+export const FEED_LEAD_CLASS =
+  "h-[58svh] min-h-[26rem] overflow-hidden rounded-b-hero dark:rounded-none md:h-[30rem] md:min-h-0";
+
 const FEED_CARD_HEIGHT_BY_VARIANT: Record<FeedCardAspectVariant, number> = {
   tall: 1.25,
   taller: 1.5,
@@ -68,6 +72,17 @@ export function createEmptyFeedColumns(columnCount: number): FeedColumnLayout[] 
     items: [],
     estimatedHeight: 0,
   }));
+}
+
+/** The lead is mostly photo and title, so it needs both. */
+export function canLeadFeed(item: FeedPinCard) {
+  return Boolean(item.imageUrl && item.title.trim());
+}
+
+/** Takes the first suitable recipe out of the grid, to be shown large above it. */
+export function splitFeedLead(items: FeedPinCard[], hasLead: boolean) {
+  const lead = hasLead ? items.find(canLeadFeed) ?? null : null;
+  return { lead, gridItems: lead ? items.filter((item) => item !== lead) : items };
 }
 
 export function buildFeedColumns(

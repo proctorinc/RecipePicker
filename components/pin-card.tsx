@@ -4,12 +4,12 @@ import { useState } from "react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { RecipeImageCard } from "@/components/recipe-image-card";
-import { Card } from "@/components/ui/card";
 import { getFeedCardAspectClass } from "@/lib/feed-layout";
 import type { FeedPinCard, FeedSearchMatch } from "@/types/view-models";
 
-export const FEED_IMAGE_SIZES =
-  "(max-width: 767px) 50vw, (max-width: 1023px) 33vw, 224px";
+/** Pins are zoomed to the food, so the source is about twice the card's width. */
+const FEED_IMAGE_SIZES =
+  "(max-width: 767px) 100vw, (max-width: 1023px) 66vw, 570px";
 
 export function PinCard({
   card,
@@ -22,34 +22,31 @@ export function PinCard({
   const [isMatchDetailsOpen, setIsMatchDetailsOpen] = useState(false);
 
   return (
-    <div
-      className="relative break-inside-avoid"
-    >
+    <div className="relative">
       <AppTransitionLink
         href={card.destinationHref}
         prefetch={false}
-        className="block"
+        photo={card}
+        className="press group block rounded-panel outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         pendingClassName="opacity-85"
       >
-        <Card className="group overflow-hidden border-white/70 bg-white transition duration-300 hover:-translate-y-1 hover:shadow-[0_18px_48px_rgba(57,45,34,0.14)]">
-          <RecipeImageCard
-            title={card.title}
-            imageUrl={card.imageUrl}
-            previewImageUrl={card.previewImageUrl}
-            dominantColor={card.dominantColor}
-            averageRating={card.averageRating}
-            reviewCount={card.reviewCount}
-            priority={priority}
-            sizes={FEED_IMAGE_SIZES}
-            className={aspectClass}
-            imageClassName="group-hover:scale-[1.03]"
-          />
-        </Card>
+        <RecipeImageCard
+          title={card.title}
+          imageUrl={card.imageUrl}
+          previewImageUrl={card.previewImageUrl}
+          dominantColor={card.dominantColor}
+          averageRating={card.averageRating}
+          reviewCount={card.reviewCount}
+          priority={priority}
+          sizes={FEED_IMAGE_SIZES}
+          className={aspectClass}
+          imageClassName="transition duration-700 ease-kitchen group-hover:scale-[1.04]"
+        />
       </AppTransitionLink>
 
       {card.searchMatches.length > 0 ? (
         <div
-          className="relative px-2 pt-1.5"
+          className="relative px-2"
           onPointerEnter={(event) => {
             if (event.pointerType === "mouse") setIsMatchDetailsOpen(true);
           }}
@@ -67,7 +64,7 @@ export function PinCard({
         >
           <button
             type="button"
-            className="text-left text-[11px] font-medium text-muted-foreground underline decoration-muted-foreground/35 underline-offset-2 transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            className="min-h-11 rounded-tile py-2 text-left text-sm font-medium leading-snug text-muted-foreground underline decoration-muted-foreground/40 underline-offset-2 transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             aria-expanded={isMatchDetailsOpen}
             aria-controls={`search-match-details-${card.recipeId}`}
             aria-describedby={
@@ -87,7 +84,7 @@ export function PinCard({
             <div
               id={`search-match-details-${card.recipeId}`}
               role="tooltip"
-              className="absolute left-2 right-2 z-20 mt-1 rounded-xl border border-border/80 bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg"
+              className="absolute inset-x-0 z-20 mt-1 animate-menu-in rounded-tile border border-border bg-popover px-4 py-3 text-sm text-popover-foreground"
             >
               <p className="font-medium">Search match details</p>
               <ul className="mt-1 space-y-1 text-muted-foreground">

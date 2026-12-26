@@ -5,12 +5,16 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { IngredientReviewDialog } from "@/components/ingredient-review-table";
 import {
   formatScaledIngredientParts,
   type ScalableIngredient,
 } from "@/lib/ingredient-scaling";
+import { cn } from "@/lib/utils";
 import type { IngredientReviewItemView } from "@/types/view-models";
+
+const SCALE_OPTIONS = ([1, 2, 3] as const).map((value) => ({ value, label: `${value}×` }));
 
 type IngredientListProps = {
   ingredients: Array<
@@ -75,72 +79,42 @@ export function RecipeIngredientList({
 
   return (
     <div>
-      <div
-        className="mb-5 flex flex-wrap items-center gap-2"
-        role="group"
-        aria-label="Scale ingredients"
-      >
-        {([1, 2, 3] as const).map((value) => (
-          <Button
-            key={value}
-            type="button"
-            size="sm"
-            variant={multiplier === value ? "default" : "outline"}
-            aria-pressed={multiplier === value}
-            onClick={() => setMultiplier(value)}
-          >
-            {value}×
-          </Button>
-        ))}
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <h2 className="text-2xl font-bold">Ingredients</h2>
+        <SegmentedControl
+          label="Scale ingredients"
+          size="sm"
+          value={multiplier}
+          onChange={setMultiplier}
+          options={SCALE_OPTIONS}
+        />
       </div>
       <p className="sr-only" aria-live="polite">
         Ingredient scale set to {multiplier}×.
       </p>
-      <ul className="space-y-3">
+      <ul>
         {ingredients.map((ingredient) => {
           const needsReview = canReview && ingredient.normalizationStatus === "needs_review";
+          const parts = formatScaledIngredientParts(ingredient, multiplier);
           return (
             <li
               key={ingredient.id}
-              className={`flex items-start gap-3 rounded-2xl ${needsReview ? "border border-yellow-400/60 bg-yellow-100/65 p-3" : ""}`}
+              className="grid grid-cols-[6rem_minmax(0,1fr)] items-baseline gap-x-3 border-b py-3 last:border-b-0"
             >
-              <span
-                aria-hidden="true"
-                className="mt-1.5 shrink-0 text-muted-foreground"
-              >
-                •
-              </span>
-              {(() => {
-                const parts = formatScaledIngredientParts(
-                  ingredient,
-                  multiplier,
-                );
-                return parts.amount ? (
-                  <span className="mt-0.5 shrink-0 rounded-lg bg-secondary px-2 py-1 text-sm font-semibold text-foreground">
-                    {parts.amount}
-                  </span>
-                ) : null;
-              })()}
-              <div className="min-w-0 flex-1">
-                <p className="pt-1 font-medium text-foreground">
-                  {
-                    formatScaledIngredientParts(ingredient, multiplier)
-                      .description
-                  }
-                </p>
-                {needsReview && recipeId && recipeTitle ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="mt-1 -ml-2 text-yellow-900 hover:bg-yellow-200/70 hover:text-yellow-950"
-                    onClick={() => setReviewingIngredient(ingredient)}
-                  >
-                    <Icon icon={AlertTriangle} size="sm" />
-                    Resolve
-                  </Button>
-                ) : null}
-              </div>
+              {parts.amount ? <span className="break-words font-bold">{parts.amount}</span> : null}
+              <span className={cn("break-words", !parts.amount && "col-span-2")}>{parts.description}</span>
+              {needsReview && recipeId && recipeTitle ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="col-start-2 -ml-4 h-11 justify-self-start text-warning hover:text-warning"
+                  onClick={() => setReviewingIngredient(ingredient)}
+                >
+                  <Icon icon={AlertTriangle} size="sm" />
+                  Resolve
+                </Button>
+              ) : null}
             </li>
           );
         })}

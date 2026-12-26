@@ -4,6 +4,7 @@ import { useOptimistic, useRef, useTransition } from "react";
 import { Bookmark } from "lucide-react";
 import { toast } from "sonner";
 
+import { PHOTO_BUTTON_CLASS } from "@/components/recipe-hero";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
@@ -47,13 +48,13 @@ export function SaveForLaterButton({
       type="button"
       variant="ghost"
       size="icon"
-      className="rounded-full hover:bg-transparent"
+      className={PHOTO_BUTTON_CLASS}
       aria-label={isSaved ? "Remove from Saved for later" : "Save recipe for later"}
       aria-pressed={isSaved}
       title={isSaved ? "Remove from Saved for later" : "Save recipe for later"}
       onClick={toggle}
     >
-      <Icon icon={Bookmark} size="lg" className={isSaved ? "fill-current" : undefined} />
+      <Icon icon={Bookmark} size="md" className={isSaved ? "animate-pop fill-current" : undefined} />
     </Button>
   );
 }

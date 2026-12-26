@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
 import { usePathname, useSearchParams } from "next/navigation";
 
 import { isRepeatNavigation, type PendingNavigation } from "@/lib/route-transition";
+import { notifyRouteShown } from "@/lib/photo-transition";
 import { cn } from "@/lib/utils";
 
 type AppRouteTransitionContextValue = {
@@ -60,6 +62,7 @@ export function AppRouteTransitionProvider({
   }, []);
 
   useEffect(() => clearNavigation, [clearNavigation, currentUrl]);
+  useLayoutEffect(() => notifyRouteShown(), [pathname]);
 
   useEffect(() => {
     window.addEventListener("pageshow", clearNavigation);
@@ -114,24 +117,17 @@ export function AppShellProgress() {
       <div
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute inset-x-0 top-0 h-1 overflow-hidden opacity-0 transition-opacity duration-150",
+          "pointer-events-none fixed inset-x-0 top-0 z-[60] h-1 overflow-hidden opacity-0 transition-opacity duration-150",
           shouldShowIndicator && "opacity-100",
         )}
       >
         <div
           className={cn(
-            "h-full w-1/3 rounded-full bg-primary/85 shadow-[0_0_18px_rgba(73,49,31,0.28)]",
+            "h-full w-1/3 rounded-full bg-gold",
             isNavigating && "animate-[route-progress_1.1s_ease-in-out_infinite]",
           )}
         />
       </div>
-      <div
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none fixed inset-x-0 top-[4.5rem] z-30 h-3 bg-gradient-to-b from-primary/8 to-transparent opacity-0 transition-opacity duration-200",
-          shouldShowIndicator && "opacity-100",
-        )}
-      />
     </>
   );
 }

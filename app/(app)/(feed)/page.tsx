@@ -21,7 +21,7 @@ export default async function HomePage({
   ]);
 
   return (
-    <PageShell>
+    <PageShell className="max-w-none">
       <FeedSyncTrigger />
       <HomeFeedShell householdId={householdId} initialPage={page} initialQuery={query} initialFilters={filters} />
     </PageShell>

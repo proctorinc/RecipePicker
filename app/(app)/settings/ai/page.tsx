@@ -2,14 +2,9 @@ import { notFound } from "next/navigation";
 
 import { AiSettingsForm } from "@/components/ai-settings-form";
 import { ActionForm } from "@/components/action-form";
+import { PageIntro } from "@/components/page-shell";
+import { Fact, FactList, Notice, SettingsPanel } from "@/components/settings-panel";
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import {
   disconnectAiConnectionAction,
   saveAiConnectionAction,
@@ -72,92 +67,64 @@ export default async function AiSettingsPage() {
   const showConnectionForm = canEditAi && connection.status !== "active";
 
   return (
-    <div className="space-y-6">
+    <>
+      <PageIntro title="AI" description="Reads recipes from the web and tidies up ingredients for the whole kitchen." />
 
-      <Card className="bg-white/90">
-        <CardHeader>
-          <CardTitle>AI connection</CardTitle>
-          <CardDescription>
-            {context.householdName} shares one AI connection for recipe
-            extraction and ingredient normalization.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-6 lg:grid-cols-[1fr_auto]">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <Badge variant={connectionTone(connection.status)}>
-                {formatConnectionStatus(connection.status)}
-              </Badge>
-              {connection.providerLabel ? (
-                <p className="text-sm text-muted-foreground">
-                  {connection.providerLabel}
-                  {connection.modelLabel ? ` · ${connection.modelLabel}` : ""}
-                </p>
-              ) : null}
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Last test: {formatDate(connection.lastTestedAt)}. Last result:{" "}
-              {connection.lastTestStatus ?? "No test run yet"}.
-            </p>
-            {connection.lastTestError ? (
-              <p className="rounded-[18px] bg-destructive/10 px-4 py-3 text-sm text-destructive">
-                {connection.lastTestError}
-              </p>
-            ) : null}
-            {showConnectionForm ? (
-              <div className="rounded-[22px] border border-border/60 bg-secondary/20 px-5 py-4">
-                <AiSettingsForm
-                  action={saveAiConnectionAction}
-                  providerOptions={providerOptions.map(({ value, label }) => ({
-                    value,
-                    label,
-                  }))}
-                  modelCatalog={modelCatalog}
-                  initialProvider={initialProvider}
-                  initialModel={initialModel}
-                  storedKeyProvider={connection.provider}
-                />
-              </div>
-            ) : null}
-            {!appAccess.isPremium ? (
-              <div className="rounded-[22px] border border-border/60 bg-secondary/20 px-5 py-4">
-                <p className="text-sm text-muted-foreground">
-                  Premium is required to configure the shared AI connection.
-                </p>
-              </div>
-            ) : null}
-            {appAccess.isPremium && context.role !== "owner" ? (
-              <div className="rounded-[22px] border border-border/60 bg-secondary/20 px-5 py-4">
-                <p className="text-sm text-muted-foreground">
-                  Only kitchen owners can update the shared AI connection.
-                </p>
-              </div>
-            ) : null}
-            {canEditAi && connection.status === "active" ? (
-              <div className="rounded-[22px] border border-border/60 bg-secondary/20 px-5 py-4">
-                <p className="text-sm text-muted-foreground">
-                  This kitchen already has an active AI connection. Disconnect
-                  it to connect a different provider or model.
-                </p>
-              </div>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-start gap-3">
-            {context.role === "owner" && connection.status !== "not_connected" ? (
-              <ActionForm
-                action={disconnectAiConnectionAction}
-                buttonVariant="outline"
-                confirmMessage="Disconnect the kitchen AI? The saved API key will be deleted, and AI features stop until a new key is added."
-              >
-                {canEditAi && connection.status === "active"
-                  ? "Disconnect and reconnect"
-                  : "Disconnect"}
-              </ActionForm>
-            ) : null}
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+      <SettingsPanel title="Connection" order={1}>
+        <FactList>
+          <Fact label="Status">
+            <Badge variant={connectionTone(connection.status)}>
+              {formatConnectionStatus(connection.status)}
+            </Badge>
+          </Fact>
+          {connection.providerLabel ? <Fact label="Provider">{connection.providerLabel}</Fact> : null}
+          {connection.modelLabel ? <Fact label="Model">{connection.modelLabel}</Fact> : null}
+          <Fact label="Last test">
+            {connection.lastTestedAt
+              ? `${formatDate(connection.lastTestedAt)}${connection.lastTestStatus ? ` · ${connection.lastTestStatus.replaceAll("_", " ")}` : ""}`
+              : "Not tested yet"}
+          </Fact>
+        </FactList>
+        {connection.lastTestError ? (
+          <Notice tone="destructive" className="mt-2">{connection.lastTestError}</Notice>
+        ) : null}
+        {!appAccess.isPremium ? (
+          <Notice className="mt-2">Changing the AI connection needs Premium.</Notice>
+        ) : context.role !== "owner" ? (
+          <Notice className="mt-2">Only kitchen owners can change the AI connection.</Notice>
+        ) : null}
+        {canEditAi && connection.status === "active" ? (
+          <p className="mt-2 text-[0.9375rem] text-muted-foreground">
+            To use a different provider or model, disconnect this one first.
+          </p>
+        ) : null}
+        {context.role === "owner" && connection.status !== "not_connected" ? (
+          <ActionForm
+            action={disconnectAiConnectionAction}
+            buttonVariant="secondary"
+            className="mt-4"
+            confirmMessage="Disconnect the kitchen AI? The saved API key will be deleted, and AI features stop until a new key is added."
+          >
+            {canEditAi && connection.status === "active"
+              ? "Disconnect and reconnect"
+              : "Disconnect"}
+          </ActionForm>
+        ) : null}
+      </SettingsPanel>
+
+      {showConnectionForm ? (
+        <SettingsPanel title="Connect a provider" order={2}>
+          <AiSettingsForm
+            action={saveAiConnectionAction}
+            providerOptions={providerOptions}
+            modelCatalog={modelCatalog}
+            initialProvider={initialProvider}
+            initialModel={initialModel}
+            storedKeyProvider={connection.provider}
+          />
+        </SettingsPanel>
+      ) : null}
+    </>
   );
 }
 

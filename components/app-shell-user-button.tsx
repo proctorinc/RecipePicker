@@ -4,11 +4,11 @@ import { UserButton } from "@clerk/nextjs";
 
 export function AppShellUserButton() {
   return (
-    <div className="ml-auto hidden shrink-0 gap-2 md:flex">
+    <div className="hidden shrink-0 md:flex">
       <UserButton
         appearance={{
           elements: {
-            userButtonAvatarBox: "w-10 h-10",
+            userButtonAvatarBox: { width: "2.75rem", height: "2.75rem" },
           },
         }}
       />

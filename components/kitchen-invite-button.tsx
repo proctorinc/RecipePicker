@@ -1,10 +1,11 @@
 "use client";
 
-import { Loader2, Share2 } from "lucide-react";
+import { Loader2, UserRoundPlus } from "lucide-react";
 import { useTransition } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { createKitchenInviteLinkAction } from "@/lib/actions/operations";
 
 export function KitchenInviteButton({ kitchenName, inviteUrl }: { kitchenName: string; inviteUrl: string | null }) {
@@ -42,5 +43,10 @@ export function KitchenInviteButton({ kitchenName, inviteUrl }: { kitchenName: s
     });
   }
 
-  return <Button type="button" variant="secondary" size="icon" className="h-12 w-12" onClick={createOrShareInvite} disabled={isPending} aria-label="Share kitchen invite">{isPending ? <Loader2 className="h-7 w-7 animate-spin" /> : <Share2 className="h-7 w-7" strokeWidth={2.25} />}</Button>;
+  return (
+    <Button type="button" onClick={createOrShareInvite} disabled={isPending} aria-label="Share kitchen invite">
+      <Icon icon={isPending ? Loader2 : UserRoundPlus} size="sm" className={isPending ? "animate-spin" : undefined} />
+      Invite
+    </Button>
+  );
 }

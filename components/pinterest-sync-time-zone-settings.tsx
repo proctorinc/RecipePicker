@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { updateKitchenTimeZoneAction } from "@/lib/actions/operations";
 import type { ActionState } from "@/lib/actions/types";
 
@@ -34,26 +35,25 @@ export function PinterestSyncTimeZoneSettings({ timeZone }: { timeZone: string }
   }, [timeZone]);
 
   return (
-    <div className="border-t border-border/60 pt-4">
-      <p className="text-sm font-medium">Sync time zone</p>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Nightly Pinterest syncs start shortly after midnight in this time zone.
+    <div>
+      <p className="font-semibold">Sync time zone</p>
+      <p className="text-[0.9375rem] text-muted-foreground">
+        The nightly sync starts shortly after midnight here.
       </p>
-      <form onSubmit={submitWithoutReset(action)} className="mt-3 flex w-full max-w-sm items-end gap-2">
-        <label className="flex min-w-0 flex-1 text-sm font-medium">
+      <form onSubmit={submitWithoutReset(action)} className="mt-3 flex w-full max-w-md items-center gap-2">
+        <label className="min-w-0 flex-1">
           <span className="sr-only">Pinterest sync time zone</span>
-          <select
+          <Select
             name="timeZone"
             value={selectedTimeZone}
             onChange={(event) => setSelectedTimeZone(event.target.value)}
-            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
           >
             {getTimeZones().map((zone) => (
               <option key={zone} value={zone}>{zone}</option>
             ))}
-          </select>
+          </Select>
         </label>
-        <Button type="submit" size="sm" disabled={pending}>Save time zone</Button>
+        <Button type="submit" variant="secondary" className="h-12" disabled={pending} aria-label="Save time zone">Save</Button>
       </form>
     </div>
   );

@@ -1,60 +1,36 @@
 "use client";
 
-import {
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useTransition,
-} from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Check,
-  CookingPot,
-  Plus,
-  Search,
-  ShoppingCart,
-} from "lucide-react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
+import { Check, ChevronLeft, ChevronRight, Plus, ShoppingCart } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
+import { AddMealDialog, formatDayPart } from "@/components/add-meal-dialog";
+import { useAppRouteTransition } from "@/components/app-route-transition";
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { HistoryEventDeleteButton } from "@/components/history-event-delete-button";
-import { useAppRouteTransition } from "@/components/app-route-transition";
-import { RecipeImage } from "@/components/recipe-image";
+import { PageGlow } from "@/components/page-glow";
+import { RatingPill } from "@/components/rating-pill";
 import { RecipeCollage } from "@/components/recipe-collage";
-import { RecipeImageCard } from "@/components/recipe-image-card";
+import { RecipeImage } from "@/components/recipe-image";
 import { RecipeReviewDialog } from "@/components/recipe-review-dialog";
 import { ReviewDeleteButton } from "@/components/review-delete-button";
-import { StarRating } from "@/components/star-rating";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { createRecipeEventsAction, createShoppingCartAction } from "@/lib/actions/operations";
-import {
-  cn,
-  expandDayRange,
-  formatDay,
-  formatRatingValue,
-} from "@/lib/utils";
+import { cn, expandDayRange, formatDay, formatRatingValue } from "@/lib/utils";
 import type {
-  FeedPinsPage,
   RecipeHistoryDayView,
   RecipeHistoryEventView,
   RecipeHistoryPageView,
   RecipeHistoryRecipeOption,
 } from "@/types/view-models";
 
-const NO_RECIPES: RecipeHistoryRecipeOption[] = [];
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const ADD_MEAL_DAY_COUNT = 14;
+const MAX_MEALS_TO_REVIEW = 4;
 
 type ReviewDialogTarget = {
   eventId: string | null;
@@ -73,23 +49,16 @@ export function RecipeHistoryCalendar({
   fromRecipe?: boolean;
   initialCartSelection?: boolean;
 }) {
+  // Open flags are separate so a closing sheet keeps its content.
   const [dayDialogDate, setDayDialogDate] = useState<string | null>(null);
-  const [recipePickerOpen, setRecipePickerOpen] = useState(false);
+  const [isDayDialogOpen, setIsDayDialogOpen] = useState(false);
+  const [picker, setPicker] = useState<{ mode: "add" | "change"; date: string | null }>({ mode: "add", date: null });
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [reviewTarget, setReviewTarget] = useState<ReviewDialogTarget | null>(
     null,
   );
   const [editingReview, setEditingReview] =
     useState<RecipeHistoryEventView | null>(null);
-  const [recipeOptions, setRecipeOptions] = useState<RecipeHistoryRecipeOption[] | null>(null);
-  const [recipeOptionsFailed, setRecipeOptionsFailed] = useState(false);
-  const isLoadingRecipeOptionsRef = useRef(false);
-  const [searchValue, setSearchValue] = useState("");
-  const deferredSearchValue = useDeferredValue(searchValue);
-  const [fallbackResult, setFallbackResult] = useState<{
-    query: string;
-    recipeIds: string[];
-    failed: boolean;
-  } | null>(null);
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [cartSelectionMode, setCartSelectionMode] = useState(initialCartSelection);
   const [cartRangeStart, setCartRangeStart] = useState<string | null>(null);
@@ -97,7 +66,8 @@ export function RecipeHistoryCalendar({
   const isCreatingCartRef = useRef(false);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
-  const { startNavigation } = useAppRouteTransition();
+  const { startNavigation, pendingHref } = useAppRouteTransition();
+  const gridRef = useMonthSlide(history.month);
   const isSelectionMode = Boolean(history.selectedRecipe);
   const postCreateHistoryHref = history.selectedRecipe
     ? `/history?month=${encodeURIComponent(history.month)}&recipeId=${encodeURIComponent(history.selectedRecipe.recipeId)}${fromRecipe ? "&from=recipe" : ""}`
@@ -128,65 +98,12 @@ export function RecipeHistoryCalendar({
       return;
     }
 
-    setDayDialogDate(null);
+    setIsDayDialogOpen(false);
   }, [isSelectionMode]);
 
-  const titleMatches = useMemo(() => {
-    const terms = deferredSearchValue.trim().toLocaleLowerCase().split(/\s+/);
-    return (recipeOptions ?? NO_RECIPES)
-      .filter((recipe) => {
-        const title = recipe.recipeTitle.toLocaleLowerCase();
-        return terms.every((term) => title.includes(term));
-      })
-      .slice(0, 12);
-  }, [deferredSearchValue, recipeOptions]);
-
-  const trimmedSearch = deferredSearchValue.trim();
-  const fallbackQuery = recipeOptions && titleMatches.length === 0 && trimmedSearch.length >= 3 ? trimmedSearch : "";
-
-  useEffect(() => {
-    if (!fallbackQuery) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(async () => {
-      try {
-        const response = await fetch(`/api/feed?q=${encodeURIComponent(fallbackQuery)}&pageSize=12`, {
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("Search failed.");
-        const page = (await response.json()) as FeedPinsPage;
-        if (controller.signal.aborted) return;
-        setFallbackResult({
-          query: fallbackQuery,
-          recipeIds: [...new Set(page.items.map((item) => item.recipeId))],
-          failed: false,
-        });
-      } catch {
-        if (!controller.signal.aborted) {
-          setFallbackResult({ query: fallbackQuery, recipeIds: [], failed: true });
-        }
-      }
-    }, 400);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
-  }, [fallbackQuery]);
-
-  const currentFallback = fallbackQuery && fallbackResult?.query === fallbackQuery ? fallbackResult : null;
-  const visibleRecipeOptions = useMemo(() => {
-    if (!currentFallback) return titleMatches;
-    const optionsById = new Map((recipeOptions ?? NO_RECIPES).map((option) => [option.recipeId, option]));
-    return currentFallback.recipeIds.flatMap((recipeId) => optionsById.get(recipeId) ?? []);
-  }, [currentFallback, recipeOptions, titleMatches]);
-  const emptySearchMessage = recipeOptionsFailed
-    ? "Your recipes couldn't be loaded. Close this and try again."
-    : !recipeOptions
-      ? "Loading your recipes…"
-      : fallbackQuery && !currentFallback
-        ? "Searching…"
-        : currentFallback?.failed
-          ? "Search isn't working right now. Try again in a moment."
-          : "No recipes matched that search.";
+  const { upcoming, toReview, glowImageUrl } = useMemo(() => pickMeals(history), [history]);
+  const addMeal = useMemo(() => getAddMealDays(history, picker.date), [history, picker.date]);
+  const selectionCount = selectedDatesSorted.length;
 
   function openDay(day: RecipeHistoryDayView) {
     if (cartSelectionMode) {
@@ -200,9 +117,17 @@ export function RecipeHistoryCalendar({
       return;
     }
 
-    if (day.events.length > 0) {
-      setDayDialogDate(day.date);
+    if (day.events.length === 0) {
+      openPicker("add", day.date);
+      return;
     }
+    setDayDialogDate(day.date);
+    setIsDayDialogOpen(true);
+  }
+
+  function openPicker(mode: "add" | "change", date: string | null) {
+    setPicker({ mode, date });
+    setIsPickerOpen(true);
   }
 
   function createCart() {
@@ -221,7 +146,7 @@ export function RecipeHistoryCalendar({
           toast.error(result.message);
         }
       } catch {
-        toast.error("Unable to create the cart. Check your connection and try again.");
+        toast.error("Couldn't make the list. Check your connection and try again.");
       } finally {
         isCreatingCartRef.current = false;
       }
@@ -243,32 +168,10 @@ export function RecipeHistoryCalendar({
     );
   }
 
-  function openRecipePicker() {
-    setSearchValue("");
-    setRecipePickerOpen(true);
-    void loadRecipeOptions();
-  }
-
-  async function loadRecipeOptions() {
-    if (recipeOptions || isLoadingRecipeOptionsRef.current) return;
-    isLoadingRecipeOptionsRef.current = true;
-    setRecipeOptionsFailed(false);
-    try {
-      const response = await fetch("/api/recipes/options");
-      if (!response.ok) throw new Error("Unable to load recipes.");
-      const data = (await response.json()) as { recipes: RecipeHistoryRecipeOption[] };
-      setRecipeOptions(data.recipes);
-    } catch {
-      setRecipeOptionsFailed(true);
-    } finally {
-      isLoadingRecipeOptionsRef.current = false;
-    }
-  }
-
   function handleEventDeleteSuccess() {
     setReviewTarget(null);
     setEditingReview(null);
-    setDayDialogDate(null);
+    setIsDayDialogOpen(false);
   }
 
   function buildHistoryHref(month: string) {
@@ -278,7 +181,6 @@ export function RecipeHistoryCalendar({
       : `/history?month=${encodeURIComponent(month)}${cartParams}`;
   }
 
-
   function buildRecipeHref(recipeId: string) {
     if (history.selectedRecipe?.recipeId !== recipeId) {
       return `/recipe/${encodeURIComponent(recipeId)}`;
@@ -287,15 +189,14 @@ export function RecipeHistoryCalendar({
     return `/recipe/${encodeURIComponent(recipeId)}?reviewRecipeId=${encodeURIComponent(recipeId)}&historyMonth=${encodeURIComponent(history.month)}`;
   }
 
-  function createEventsForSelectedDates(recipe: RecipeHistoryRecipeOption) {
-    if (selectedDatesSorted.length === 0) {
-      return;
-    }
+  /** Asks for a review when the first day is `reviewUntil` or earlier. */
+  function createEvents(recipe: RecipeHistoryRecipeOption, dates: string[], nextHref: string, reviewUntil: string) {
+    if (dates.length === 0) return;
 
     startTransition(async () => {
       const formData = new FormData();
       formData.set("recipeId", recipe.recipeId);
-      formData.set("dates", JSON.stringify(selectedDatesSorted));
+      formData.set("dates", JSON.stringify(dates));
 
       const result = await createRecipeEventsAction(
         { status: "idle", message: "" },
@@ -303,16 +204,16 @@ export function RecipeHistoryCalendar({
       ).catch(() => null);
 
       if (!result) {
-        toast.error("Unable to add those days. Check your connection and try again.");
+        toast.error("Couldn't add that meal. Check your connection and try again.");
         return;
       }
 
       if (result.status === "success") {
         toast.success(result.message);
         setSelectedDates([]);
-        setSearchValue("");
-        startNavigation(postCreateHistoryHref);
-        router.replace(postCreateHistoryHref);
+        setIsPickerOpen(false);
+        startNavigation(nextHref);
+        router.replace(nextHref, { scroll: false });
 
         const firstEventId =
           typeof result.data?.firstEventId === "string"
@@ -323,8 +224,8 @@ export function RecipeHistoryCalendar({
             ? result.data.firstEventDate
             : null;
 
-        if (firstEventId && firstEventDate && firstEventDate <= history.today) {
-          setDayDialogDate(null);
+        if (firstEventId && firstEventDate && firstEventDate <= reviewUntil) {
+          setIsDayDialogOpen(false);
           setReviewTarget({
             eventId: firstEventId,
             recipeId: recipe.recipeId,
@@ -355,533 +256,234 @@ export function RecipeHistoryCalendar({
 
   function selectRecipe(recipe: RecipeHistoryRecipeOption) {
     setSelectedDates([]);
-    setSearchValue("");
-    setRecipePickerOpen(false);
+    setIsPickerOpen(false);
     const href = buildRecipeSelectionHref(recipe.recipeId);
     startNavigation(href);
     router.replace(href);
   }
 
+  function startCartSelection() {
+    const href = `/history?month=${encodeURIComponent(history.month)}&cart=select`;
+    startNavigation(href);
+    router.push(href, { scroll: false });
+  }
+
+  function reviewEvent(event: RecipeHistoryEventView) {
+    setReviewTarget({
+      eventId: event.eventId,
+      recipeId: event.recipeId,
+      recipeTitle: event.recipeTitle,
+      date: event.date,
+    });
+  }
+
+  const isChoosingDays = isSelectionMode || cartSelectionMode;
+  const actions = (
+    <>
+      <Button type="button" size="lg" className="md:h-12" onClick={() => openPicker("add", null)}>
+        <Icon icon={Plus} size="md" />
+        Add a meal
+      </Button>
+      <Button type="button" size="lg" variant="secondary" className="md:h-12" onClick={startCartSelection}>
+        <Icon icon={ShoppingCart} size="md" />
+        Make a shopping list
+      </Button>
+    </>
+  );
+
   return (
     <>
-      {isSelectionMode && selectedRecipe ? (
-        <aside className="fixed inset-x-0 bottom-0 z-50 px-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:hidden">
-          <div
-            className={cn(
-              "relative mx-auto flex max-w-sm items-center gap-3 rounded-[24px] border border-white/80 bg-background/95 p-3 shadow-[0_-12px_32px_rgba(73,49,31,0.16)] backdrop-blur",
-              "pb-[4.25rem]",
-            )}
-          >
-            <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-[14px] bg-secondary/40">
-              {selectedRecipe.recipeImageUrl ? (
-                <AppTransitionLink href={buildRecipeHref(selectedRecipe.recipeId)}>
-                  <RecipeImage
-                    src={selectedRecipe.recipeImageUrl}
-                    previewSrc={selectedRecipe.recipePreviewImageUrl}
-                    alt={selectedRecipe.recipeTitle}
-                    fill
-                    className="object-cover"
-                    sizes="48px"
-                  />
-                </AppTransitionLink>
-              ) : null}
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
-                Adding to calendar
-              </p>
-              <p className="truncate font-[family-name:var(--font-serif)] text-base font-semibold">
-                {selectedRecipe.recipeTitle}
-              </p>
-              <p className="text-xs text-muted-foreground">Choose one or more days</p>
-            </div>
-            <div className="absolute inset-x-3 bottom-3 flex items-center gap-2 border-t border-border/70 pt-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shrink-0"
-                onClick={cancelRecipeSelection}
-                disabled={isPending}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                className="flex-1"
-                disabled={isPending || selectedDatesSorted.length === 0}
-                onClick={() => createEventsForSelectedDates(selectedRecipe)}
-              >
-                <Plus className="h-4 w-4" />
-                {selectedDatesSorted.length > 0
-                  ? `Add recipe to ${selectedDatesSorted.length} ${selectedDatesSorted.length === 1 ? "day" : "days"}`
-                  : "Select days to add recipe"}
-              </Button>
-            </div>
-          </div>
-        </aside>
-      ) : null}
-      {isSelectionMode && selectedDatesSorted.length > 0 ? (
-        <div className="sticky top-[5.25rem] z-30 hidden rounded-full border border-white/80 bg-background/90 px-1 py-1 shadow-soft backdrop-blur sm:block">
-          <div className="flex items-center gap-3">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="shrink-0"
-              onClick={cancelRecipeSelection}
-              disabled={isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              className="flex-1"
-              disabled={isPending}
-              onClick={() => {
-                if (history.selectedRecipe) {
-                  createEventsForSelectedDates(history.selectedRecipe);
-                }
-              }}
-            >
-              <Plus className="h-4 w-4" />
-              Add meal to {selectedDatesSorted.length}{" "}
-              {selectedDatesSorted.length === 1 ? "day" : "days"}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-      {cartSelectionMode ? <div className="sticky top-[5.25rem] z-30 rounded-full border border-white/80 bg-background/90 px-1 py-1 shadow-soft backdrop-blur"><div className="flex items-center gap-3"><Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={() => { if (cartRangeStart) { setCartRangeStart(null); setCartRangeEnd(null); } else cancelCartSelection(); }}>{cartRangeStart ? "Restart" : "Cancel"}</Button><p className="flex-1 text-sm text-muted-foreground">{!cartRangeStart ? "Choose a start date" : cartRangeEnd ? `${cartSelectedDateSet.size} ${cartSelectedDateSet.size === 1 ? "day" : "days"} selected` : "Choose an end date"}</p>{cartRangeStart ? <Button type="button" size="sm" disabled={isPending} onClick={createCart}>{isPending ? "Creating..." : "Create cart"}</Button> : <Button asChild variant="ghost" size="sm"><AppTransitionLink href="/shopping-cart">Back</AppTransitionLink></Button>}</div></div> : null}
+      <PageGlow key={glowImageUrl} imageUrl={glowImageUrl} />
+      <header className="contents items-center justify-between gap-6 px-1.5 pt-6 md:flex md:animate-rise">
+        <h1 className="sr-only text-5xl font-bold leading-[1.08] md:not-sr-only">Calendar</h1>
+        {isChoosingDays ? null : <div className="hidden gap-3 md:flex">{actions}</div>}
+      </header>
 
-      <section className="rounded-[28px] border border-white/80 bg-white/90 p-3 shadow-soft sm:rounded-[32px] sm:p-6">
-        <div className="mb-6 hidden items-center justify-end gap-2 sm:flex">
-          <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) cancelCartSelection(); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
-            <ShoppingCart className="h-4 w-4" />{cartSelectionMode ? "Cancel cart" : "Build cart"}
+      {isSelectionMode && selectedRecipe ? (
+        <SelectionBar
+          media={
+            <AppTransitionLink
+              href={buildRecipeHref(selectedRecipe.recipeId)}
+              aria-label={selectedRecipe.recipeTitle}
+              className="relative size-14 shrink-0 overflow-hidden rounded-tile bg-secondary"
+            >
+              {selectedRecipe.recipeImageUrl ? (
+                <RecipeImage
+                  src={selectedRecipe.recipeImageUrl}
+                  previewSrc={selectedRecipe.recipePreviewImageUrl}
+                  alt=""
+                  fill
+                  className="object-cover"
+                  sizes="112px"
+                />
+              ) : null}
+            </AppTransitionLink>
+          }
+          title={selectedRecipe.recipeTitle}
+          status={selectionCount === 0 ? "Choose one or more days" : `${formatDayCount(selectionCount)} selected`}
+        >
+          <Button type="button" variant="ghost" onClick={cancelRecipeSelection} disabled={isPending}>
+            Cancel
+          </Button>
+          <Button type="button" variant="secondary" className="hidden md:inline-flex" onClick={() => openPicker("change", null)} disabled={isPending}>
+            Change recipe
           </Button>
           <Button
             type="button"
-            variant={isSelectionMode ? "outline" : "default"}
-            size="sm"
-            onClick={openRecipePicker}
-            disabled={cartSelectionMode}
+            className="flex-1 md:flex-none"
+            disabled={isPending || selectionCount === 0}
+            onClick={() => createEvents(selectedRecipe, selectedDatesSorted, postCreateHistoryHref, history.today)}
           >
-            <CookingPot className="h-4 w-4" />
-            {isSelectionMode ? "Change recipe" : "Find recipe"}
+            <Icon icon={Plus} size="md" />
+            {isPending ? "Adding…" : selectionCount > 0 ? `Add to ${formatDayCount(selectionCount)}` : "Add meal"}
           </Button>
-        </div>
-
-        {isSelectionMode && selectedRecipe ? (
-          <div className="mb-4 hidden rounded-[28px] border border-border/70 bg-secondary/20 p-4 sm:mb-6 sm:block sm:p-5">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex gap-2">
-                <div className="relative h-32 w-20 shrink-0 overflow-hidden rounded-[20px] bg-secondary/40 sm:h-20 sm:w-20">
-                  {selectedRecipe.recipeImageUrl ? (
-                    <AppTransitionLink
-                      href={buildRecipeHref(selectedRecipe.recipeId)}
-                    >
-                      <RecipeImage
-                        src={selectedRecipe.recipeImageUrl}
-                        previewSrc={selectedRecipe.recipePreviewImageUrl}
-                        alt={selectedRecipe.recipeTitle}
-                        fill
-                        className="object-cover"
-                        sizes="80px"
-                      />
-                    </AppTransitionLink>
-                  ) : null}
-                </div>
-                <div className="space-y-1 w-3/4">
-                  <p className="text-xs uppercase tracking-[0.24em] text-muted-foreground">
-                    Selected recipe
-                  </p>
-                  <h3 className="line-clamp-2 font-[family-name:var(--font-serif)] text-lg font-semibold sm:text-xl">
-                    {selectedRecipe.recipeTitle}
-                  </h3>
-                  <p className="text-sm text-muted-foreground">
-                    Tap one or more days on the calendar, then add this recipe
-                    in one step.
-                  </p>
-                  {selectedDatesSorted.length > 0 ? (
-                    <p className="text-xs font-medium text-foreground/80">
-                      {selectedDatesSorted.length}{" "}
-                      {selectedDatesSorted.length === 1
-                        ? "day selected"
-                        : "days selected"}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="mb-5 sm:hidden">
-          <div className="rounded-[22px] border border-border/70 bg-secondary/25 p-2">
-            <div className="grid grid-cols-[3rem_minmax(0,1fr)_3rem] items-center gap-2">
-              <Button
-                asChild
-                variant="outline"
-                className="h-12 w-12 justify-center border-white/80 bg-white/90 px-0 shadow-sm"
-                size="sm"
-              >
-                <AppTransitionLink
-                  href={buildHistoryHref(history.previousMonth)}
-                  aria-label={`Previous month, ${history.monthLabel}`}
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </AppTransitionLink>
-              </Button>
-              <div className="min-w-0 text-center">
-                <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
-                  Calendar
-                </p>
-                <h2 className="truncate font-[family-name:var(--font-serif)] text-2xl font-semibold leading-tight">
-                  {history.monthLabel}
-                </h2>
-              </div>
-              <Button
-                asChild
-                variant="outline"
-                className="h-12 w-12 justify-center border-white/80 bg-white/90 px-0 shadow-sm"
-                size="sm"
-              >
-                <AppTransitionLink
-                  href={buildHistoryHref(history.nextMonth)}
-                  aria-label={`Next month, ${history.monthLabel}`}
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </AppTransitionLink>
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <div className="mb-6 hidden sm:flex sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-          <div className="text-center sm:order-2">
-            {/*<p className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground sm:hidden">
-              Recipe history
-            </p>*/}
-            <h2 className="font-[family-name:var(--font-serif)] text-xl font-semibold sm:text-2xl">
-              {history.monthLabel}
-            </h2>
-          </div>
-          <div className="flex w-auto justify-center">
-            <div className="flex max-w-xs justify-between gap-2 sm:order-1 sm:flex sm:w-auto sm:items-center">
-              <Button
-                asChild
-                variant="outline"
-                className="h-11 w-11 justify-center px-3 sm:w-auto"
-                size="sm"
-              >
-                <AppTransitionLink
-                  href={buildHistoryHref(history.previousMonth)}
-                  aria-label={`Previous month, ${history.monthLabel}`}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </AppTransitionLink>
-              </Button>
-              <Button
-                asChild
-                variant="outline"
-                className="h-11 w-11 justify-center px-3 sm:w-auto"
-                size="sm"
-              >
-                <AppTransitionLink
-                  href={buildHistoryHref(history.nextMonth)}
-                  aria-label={`Next month, ${history.monthLabel}`}
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </AppTransitionLink>
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground sm:gap-2 sm:text-xs sm:tracking-[0.24em]">
-          {WEEKDAY_LABELS.map((label) => (
-            <div key={label} className="py-1 sm:py-2">
-              {label}
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-7 gap-px overflow-hidden rounded-2xl border bg-border shadow-sm sm:rounded-none sm:border-none sm:bg-transparent sm:shadow-none sm:gap-2">
-          {history.days.map((day) => {
-            const isToday = day.date === history.today;
-            const isSelected = isSelectionMode
-              ? selectedDateSet.has(day.date)
-              : cartSelectedDateSet.has(day.date);
-
-            return (
-            <button
-              key={day.date}
-              type="button"
-              onClick={() => openDay(day)}
-              aria-label={`${formatDay(day.date)}, ${day.events.length === 0 ? "no meals" : `${day.events.length} ${day.events.length === 1 ? "meal" : "meals"}`}`}
-              aria-current={isToday ? "date" : undefined}
-              aria-pressed={isSelectionMode || cartSelectionMode ? isSelected : undefined}
-              className={cn(
-                "group relative flex h-full w-full shrink-0 aspect-[2/3] overflow-hidden p-1 text-left transition hover:border-primary/40 hover:bg-secondary/15 sm:aspect-square sm:rounded-[24px] sm:border sm:p-2",
-                day.inCurrentMonth
-                  ? "sm:border-border/70 bg-white/75"
-                  : "sm:border-border/35 bg-muted/95 text-muted-foreground",
-                isSelectionMode &&
-                  selectedDateSet.has(day.date) &&
-                  "border-primary bg-primary/10 ring-2 ring-primary/35 sm:border-primary/70",
-                cartSelectionMode && cartSelectedDateSet.has(day.date) &&
-                  "border-primary bg-primary/10 ring-2 ring-primary/35 sm:border-primary/70",
-                isToday && "border-primary ring-2 ring-inset ring-primary/80 bg-primary/10",
-              )}
-            >
-              {day.events.length > 0 ? (
-                <DayRecipeCollage events={day.events} />
-              ) : null}
-              <div className="mb-1 flex items-start justify-between sm:mb-2">
-                <span
-                  className={cn(
-                    "absolute left-1 top-1 z-10 inline-flex h-auto min-w-0 items-start justify-start bg-transparent p-0 text-[9px] font-semibold text-foreground sm:relative sm:left-auto sm:top-auto sm:h-8 sm:min-w-8 sm:w-auto sm:items-center sm:justify-center sm:rounded-full sm:px-1 sm:pt-0 sm:text-sm",
-                    day.events.length > 0 && !isToday &&
-                      "left-0 top-0 h-6 w-7 rounded-br-[2rem] bg-white/90 px-1 pt-0.5 sm:bg-white/90",
-                    isToday && "h-7 min-w-7 w-7 items-center justify-center rounded-full bg-primary p-0 text-[10px] text-primary-foreground shadow-sm sm:bg-primary",
-                  )}
-                >
-                  {day.dayNumber}
-                </span>
-                {day.events.length > 1 ? (
-                  <span className="absolute bottom-1 right-1 z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white/90 px-1 text-[10px] font-semibold text-foreground sm:h-6 sm:min-w-6 sm:px-1.5 sm:text-[11px]">
-                    {day.events.length}
-                  </span>
-                ) : null}
-                {(isSelectionMode && selectedDateSet.has(day.date)) || (cartSelectionMode && cartSelectedDateSet.has(day.date)) ? (
-                  <span className="absolute right-1 top-1 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm sm:right-2 sm:top-2">
-                    <Check className="h-3.5 w-3.5" />
-                  </span>
-                ) : null}
-              </div>
-
-              {day.events.length === 0 ? (
-                <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 inset-0 invisible flex items-center justify-center text-[10px] group-hover:visible sm:rounded-[18px]">
-                  <Plus className="h-4 w-4 text-muted sm:h-5 sm:w-5" />
-                </div>
-              ) : null}
-            </button>
-            );
-          })}
-        </div>
-
-        <div className="mt-4 flex items-center justify-end gap-2 sm:hidden">
-            <Button type="button" variant={cartSelectionMode ? "outline" : "default"} size="sm" onClick={() => { if (cartSelectionMode) cancelCartSelection(); else router.push(`/history?month=${encodeURIComponent(history.month)}&cart=select`); }} disabled={isSelectionMode}>
-              <ShoppingCart className="h-4 w-4" />{cartSelectionMode ? "Cancel cart" : "Build cart"}
+        </SelectionBar>
+      ) : null}
+      {cartSelectionMode && !isSelectionMode ? (
+        <SelectionBar
+          title="Shopping list"
+          status={!cartRangeStart ? "Choose the first day" : cartRangeEnd ? `${formatDayCount(cartSelectedDateSet.size)} selected` : "Choose the last day"}
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={isPending}
+            onClick={() => {
+              if (cartRangeStart) {
+                setCartRangeStart(null);
+                setCartRangeEnd(null);
+              } else cancelCartSelection();
+            }}
+          >
+            {cartRangeStart ? "Start over" : "Cancel"}
+          </Button>
+          {cartRangeStart ? (
+            <Button type="button" className="flex-1 md:flex-none" disabled={isPending} onClick={createCart}>
+              {isPending ? "Making your list…" : "Make list"}
             </Button>
-        </div>
-      </section>
+          ) : (
+            <Button asChild variant="secondary" className="flex-1 md:flex-none">
+              <AppTransitionLink href="/shopping-cart">Back to list</AppTransitionLink>
+            </Button>
+          )}
+        </SelectionBar>
+      ) : null}
 
-      <Dialog
-        open={Boolean(!isSelectionMode && dayDialogDate && selectedDay)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDayDialogDate(null);
-          }
-        }}
-      >
-        <DialogContent className="w-[min(96vw,42rem)] max-h-[92vh] overflow-y-auto p-4 sm:w-[min(92vw,42rem)] sm:p-6">
-          <DialogHeader>
-            <DialogTitle className="text-xl sm:text-2xl">
-              {selectedDay ? formatDay(selectedDay.date) : "Meal details"}
-            </DialogTitle>
-            <DialogDescription className="text-xs sm:text-sm">
-              {selectedDay?.isFuture
-                ? "Planned recipes for this day."
-                : "Recipes recorded for this day."}
-            </DialogDescription>
-          </DialogHeader>
+      <div className={cn("grid items-start gap-2.5 md:gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]", isChoosingDays && "pb-20 md:pb-0")}>
+        <Card className="animate-rise p-4 md:p-6">
+          <div className="mb-3 flex items-center justify-between gap-3 pl-1">
+            <h2 aria-live="polite" className="min-w-0 text-[2.125rem] font-bold leading-[1.08] max-[349px]:text-2xl md:text-4xl">
+              {formatDayPart(`${history.month}-01`, { month: "long" })}
+              {history.month.slice(0, 4) !== history.today.slice(0, 4) ? (
+                <span className="ml-2 text-lg font-medium text-muted-foreground">{history.month.slice(0, 4)}</span>
+              ) : null}
+            </h2>
+            <div className="flex shrink-0 gap-1.5">
+              <Button asChild variant="secondary" size="icon">
+                <AppTransitionLink href={buildHistoryHref(history.previousMonth)} scroll={false} aria-label={`Previous month, ${history.monthLabel}`}>
+                  <Icon icon={ChevronLeft} size="md" />
+                </AppTransitionLink>
+              </Button>
+              <Button asChild variant="secondary" size="icon">
+                <AppTransitionLink href={buildHistoryHref(history.nextMonth)} scroll={false} aria-label={`Next month, ${history.monthLabel}`}>
+                  <Icon icon={ChevronRight} size="md" />
+                </AppTransitionLink>
+              </Button>
+            </div>
+          </div>
 
-          <div className="space-y-4 pt-4">
-            {selectedDay?.events.map((event) => (
-              <article
-                key={event.eventId}
-                className="border border-border/70 bg-secondary/15 p-3 sm:p-4 rounded-2xl"
-              >
-                <div className="flex gap-3 sm:gap-4">
-                  <AppTransitionLink
-                    href={buildRecipeHref(event.recipeId)}
-                    className="relative w-20 h-20 shrink-0 aspect-2/3 rounded-[14px] overflow-hidden bg-secondary/40 sm:h-24 sm:w-24 sm:rounded-[18px]"
-                  >
-                    {event.recipeImageUrl ? (
-                      <RecipeImage
-                        src={event.recipeImageUrl}
-                        previewSrc={event.recipePreviewImageUrl}
-                        alt={event.recipeTitle}
-                        fill
-                        className="object-cover"
-                        sizes="96px"
-                      />
-                    ) : null}
-                  </AppTransitionLink>
-
-                  <div className="min-w-0 flex-1 space-y-3">
-                    <div className="space-y-1">
-                      <AppTransitionLink
-                        href={buildRecipeHref(event.recipeId)}
-                        className="font-[family-name:var(--font-serif)] text-lg font-semibold sm:text-xl"
-                      >
-                        {event.recipeTitle}
-                      </AppTransitionLink>
-                      <p className="text-xs text-muted-foreground sm:text-sm">
-                        {event.isPlanned ? "Planned" : "Eaten"}
-                      </p>
-                    </div>
-
-                    {event.review ? (
-                      <div className="space-y-2">
-                        <div className="flex items-center gap-3">
-                          <StarRating value={event.review.ratingValue} />
-                          <span className="text-xs text-muted-foreground sm:text-sm">
-                            {formatRatingValue(event.review.ratingValue)} / 5 by{" "}
-                            {event.review.reviewerName}
-                          </span>
-                        </div>
-                        {event.review.note ? (
-                          <p className="text-xs leading-5 text-foreground sm:text-sm sm:leading-6">
-                            {event.review.note}
-                          </p>
-                        ) : null}
-                        {event.review.imageUrl ? (
-                          // Review photos are trusted public Blob URLs.
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={event.review.imageUrl} alt={`Photo from ${event.review.reviewerName}'s review`} className="max-h-56 w-full rounded-[16px] object-cover" />
-                        ) : null}
-                        <div className="flex flex-wrap gap-2">
-                          {event.review.canEdit ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setEditingReview(event)}
-                            >
-                              Edit review
-                            </Button>
-                          ) : null}
-                          {event.review.canDelete ? (
-                            <ReviewDeleteButton
-                              reviewId={event.review.reviewId}
-                            />
-                          ) : null}
-                          {event.canDelete ? (
-                            <HistoryEventDeleteButton
-                              eventId={event.eventId}
-                              onSuccess={handleEventDeleteSuccess}
-                            />
-                          ) : null}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {event.canAddReview ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              setReviewTarget({
-                                eventId: event.eventId,
-                                recipeId: event.recipeId,
-                                recipeTitle: event.recipeTitle,
-                                date: event.date,
-                              })
-                            }
-                          >
-                            Add review
-                          </Button>
-                        ) : (
-                          <p className="text-xs text-muted-foreground sm:text-sm">
-                            {event.isPlanned
-                              ? "Reviews unlock after the planned date passes."
-                              : "No review yet."}
-                          </p>
-                        )}
-                        {event.canDelete ? (
-                          <HistoryEventDeleteButton
-                            eventId={event.eventId}
-                            onSuccess={handleEventDeleteSuccess}
-                          />
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </article>
+          <div aria-hidden="true" className="grid grid-cols-7 gap-1 pb-1.5 text-center text-[0.8125rem] font-semibold text-muted-foreground md:gap-2">
+            {WEEKDAY_LABELS.map((label) => (
+              <div key={label}>
+                {label.slice(0, 1)}
+                <span className="hidden md:inline">{label.slice(1)}</span>
+              </div>
             ))}
           </div>
-        </DialogContent>
-      </Dialog>
+
+          <div
+            className={cn("transition-opacity duration-200", pendingHref?.startsWith("/history?month=") && !pendingHref.startsWith(buildHistoryHref(history.month)) && "opacity-50")}
+          >
+            <div ref={gridRef} className="grid grid-cols-7 gap-1 md:gap-2">
+              {history.days.map((day) => (
+                <DayTile
+                  key={day.date}
+                  day={day}
+                  isToday={day.date === history.today}
+                  isSelected={isChoosingDays ? (isSelectionMode ? selectedDateSet : cartSelectedDateSet).has(day.date) : undefined}
+                  onClick={() => openDay(day)}
+                />
+              ))}
+            </div>
+          </div>
+        </Card>
+
+        <div className={cn("grid gap-6 md:gap-7", isChoosingDays && "hidden lg:grid")}>
+          <div className="grid animate-rise gap-2.5 stagger md:hidden" style={{ "--i": 1 } as CSSProperties}>
+            {actions}
+          </div>
+          <MealList title="Coming up" events={upcoming} today={history.today} buildHref={buildRecipeHref} onReview={reviewEvent} />
+          <MealList title="To review" events={toReview} today={history.today} buildHref={buildRecipeHref} onReview={reviewEvent} />
+        </div>
+      </div>
 
       <Dialog
-        open={recipePickerOpen}
+        open={isDayDialogOpen && !isSelectionMode && selectedDay !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setSearchValue("");
-          }
-          setRecipePickerOpen(open);
+          if (!open) setIsDayDialogOpen(false);
         }}
       >
-        <DialogContent className="flex h-[82vh] w-[min(96vw,42rem)] max-h-[82vh] flex-col overflow-hidden p-4 sm:w-[min(92vw,42rem)] sm:p-6">
+        <DialogContent>
           <DialogHeader>
-            <DialogTitle className="text-xl sm:text-2xl">
-              Choose a recipe
+            <DialogTitle>
+              {selectedDay ? formatDayPart(selectedDay.date, { weekday: "long", month: "long", day: "numeric" }) : "Meals"}
             </DialogTitle>
-            <DialogDescription className="text-xs sm:text-sm">
-              Pick a recipe to place on one or more days in this month.
+            <DialogDescription className="sr-only">
+              {selectedDay?.isFuture ? "Meals planned for this day." : "Meals on this day."}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex min-h-0 flex-1 flex-col gap-5 pt-4">
-            <label className="relative block px-1">
-              <Search className="pointer-events-none absolute left-5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={searchValue}
-                onChange={(event) => setSearchValue(event.target.value)}
-                placeholder="Search your recipes"
-                aria-label="Search your recipes"
-                className="h-12 rounded-2xl border-white/80 bg-white/90 pl-12 pr-4 text-sm shadow-sm"
+          <div className="space-y-6 pt-4">
+            {selectedDay?.events.map((event) => (
+              <DayMeal
+                key={event.eventId}
+                event={event}
+                href={buildRecipeHref(event.recipeId)}
+                onReview={() => reviewEvent(event)}
+                onEditReview={() => setEditingReview(event)}
+                onRemoved={handleEventDeleteSuccess}
               />
-            </label>
-
-            <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-1">
-              {visibleRecipeOptions.length > 0 ? (
-                <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3 sm:gap-4">
-                  {visibleRecipeOptions.map((recipe) => (
-                    <button
-                      key={recipe.recipeId}
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => selectRecipe(recipe)}
-                      className="group relative overflow-hidden rounded-[24px] border border-border/70 bg-secondary/25 text-left"
-                    >
-                      <RecipeImageCard
-                        title={recipe.recipeTitle}
-                        imageUrl={recipe.recipeImageUrl}
-                        previewImageUrl={recipe.recipePreviewImageUrl}
-                        dominantColor={recipe.dominantColor}
-                        averageRating={recipe.averageRating}
-                        reviewCount={recipe.reviewCount}
-                        sizes="(max-width: 640px) 50vw, 192px"
-                        className="aspect-[4/5]"
-                        imageClassName="transition duration-200 group-hover:scale-[1.03]"
-                      />
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="rounded-[24px] border border-dashed border-border/70 px-6 py-10 text-center text-sm text-muted-foreground">
-                  {emptySearchMessage}
-                </div>
-              )}
-            </div>
+            ))}
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              className="w-full"
+              onClick={() => {
+                openPicker("add", dayDialogDate);
+                setIsDayDialogOpen(false);
+              }}
+            >
+              <Icon icon={Plus} size="md" />
+              Add another meal
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <AddMealDialog
+        open={isPickerOpen}
+        onOpenChange={(open) => {
+          if (!open) setIsPickerOpen(false);
+        }}
+        days={picker.mode === "change" ? [] : addMeal.days}
+        initialDate={addMeal.initialDate}
+        today={history.today}
+        isPending={isPending}
+        // Today's meal may not be eaten yet, so only earlier days ask for a review.
+        onAdd={(recipe, dates) => createEvents(recipe, dates, `/history?month=${dates[0]!.slice(0, 7)}`, addDays(history.today, -1))}
+        onPickOnCalendar={selectRecipe}
+      />
 
       <RecipeReviewDialog
         open={Boolean(reviewTarget)}
@@ -916,14 +518,272 @@ export function RecipeHistoryCalendar({
   );
 }
 
-function DayRecipeCollage({ events }: { events: RecipeHistoryEventView[] }) {
-  return <RecipeCollage
-    recipes={events.map((event) => ({
-      recipeId: `${event.recipeId}-${event.eventId}`,
-      imageUrl: event.recipeImageUrl,
-      previewImageUrl: event.recipePreviewImageUrl,
-      dominantColor: null,
-    }))}
-    sizes="220px"
-  />;
+function DayTile({
+  day,
+  isToday,
+  isSelected,
+  onClick,
+}: {
+  day: RecipeHistoryDayView;
+  isToday: boolean;
+  /** Undefined while days are opened rather than chosen. */
+  isSelected: boolean | undefined;
+  onClick: () => void;
+}) {
+  const hasMeals = day.events.length > 0;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${formatDay(day.date)}, ${hasMeals ? `${day.events.length} ${day.events.length === 1 ? "meal" : "meals"}` : "no meals"}`}
+      aria-current={isToday ? "date" : undefined}
+      aria-pressed={isSelected}
+      className={cn(
+        "press group relative aspect-[44/50] w-full overflow-hidden rounded-tile text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card md:aspect-[5/4]",
+        day.inCurrentMonth ? "bg-secondary" : "text-muted-foreground",
+        day.inCurrentMonth && !hasMeals && "hover:bg-input/60",
+      )}
+    >
+      {hasMeals ? (
+        <>
+          <RecipeCollage
+            recipes={day.events.map((event) => ({
+              recipeId: event.eventId,
+              imageUrl: event.recipeImageUrl,
+              previewImageUrl: event.recipePreviewImageUrl,
+              dominantColor: null,
+            }))}
+            sizes="220px"
+            className={cn("gap-0.5 bg-card", !day.inCurrentMonth && "opacity-60")}
+          />
+          <span aria-hidden="true" className="scrim-top absolute inset-x-0 top-0 h-3/4" />
+        </>
+      ) : null}
+      <span className={cn("absolute left-2 top-1.5 text-[0.8125rem] font-bold leading-none md:left-3 md:top-3 md:text-base md:leading-none", hasMeals && "text-white")}>
+        {day.dayNumber}
+      </span>
+      {day.events.length > 1 && !isSelected ? (
+        <span aria-hidden="true" className="absolute bottom-1 right-1 flex size-5 items-center justify-center rounded-full bg-[rgb(23_16_12/0.82)] text-[0.8125rem] font-bold leading-none text-white md:bottom-2 md:right-2 md:size-7">
+          {day.events.length}
+        </span>
+      ) : null}
+      {isToday ? <span aria-hidden="true" className="absolute inset-0 rounded-tile border-[3px] border-gold" /> : null}
+      {isSelected ? (
+        <span aria-hidden="true" className="absolute inset-0 animate-fade rounded-tile border-[3px] border-primary">
+          <span className="absolute bottom-0.5 right-0.5 flex size-6 animate-pop items-center justify-center rounded-full bg-primary text-primary-foreground md:size-8">
+            <Icon icon={Check} size="sm" />
+          </span>
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function MealList({
+  title,
+  events,
+  today,
+  buildHref,
+  onReview,
+}: {
+  title: string;
+  events: RecipeHistoryEventView[];
+  today: string;
+  buildHref: (recipeId: string) => string;
+  onReview: (event: RecipeHistoryEventView) => void;
+}) {
+  if (events.length === 0) return null;
+
+  return (
+    <section className="space-y-3">
+      <h2 className="px-1.5 text-2xl font-bold leading-tight">{title}</h2>
+      <ul className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-1">
+        {events.map((event, index) => (
+          <li key={event.eventId} className="relative animate-rise stagger" style={{ "--i": index + 2 } as CSSProperties}>
+            <AppTransitionLink
+              href={buildHref(event.recipeId)}
+              photo={{
+                imageUrl: event.recipeImageUrl,
+                previewImageUrl: event.recipePreviewImageUrl,
+                dominantColor: null,
+                title: event.recipeTitle,
+              }}
+              className="press block rounded-panel text-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <div data-photo className="relative h-32 overflow-hidden rounded-panel bg-secondary">
+                {event.recipeImageUrl ? (
+                  <RecipeImage
+                    src={event.recipeImageUrl}
+                    previewSrc={event.recipePreviewImageUrl}
+                    alt=""
+                    fill
+                    className="object-cover"
+                    sizes="(max-width: 768px) 100vw, 704px"
+                  />
+                ) : null}
+                <div aria-hidden="true" className="scrim absolute inset-0" />
+                <p className="absolute left-3 top-3 rounded-full bg-card px-3 py-1 text-sm text-card-foreground">
+                  <span className="font-bold">{event.date === today ? "Today" : formatDayPart(event.date, { weekday: "short" })}</span>{" "}
+                  {formatDayPart(event.date, { month: "short", day: "numeric" })}
+                </p>
+                <p className={cn("absolute bottom-[1.125rem] left-[1.125rem] line-clamp-2 text-[1.1875rem] font-bold leading-[1.15]", event.canAddReview && !event.review ? "right-32" : "right-[1.125rem]")}>
+                  {event.recipeTitle}
+                </p>
+              </div>
+            </AppTransitionLink>
+            {event.review ? <RatingPill rating={event.review.ratingValue} className="pointer-events-none absolute right-3 top-3" /> : null}
+            {event.canAddReview && !event.review ? (
+              <Button type="button" variant="gold" className="absolute bottom-3 right-3" aria-label={`Review ${event.recipeTitle}`} onClick={() => onReview(event)}>
+                Review
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function DayMeal({
+  event,
+  href,
+  onReview,
+  onEditReview,
+  onRemoved,
+}: {
+  event: RecipeHistoryEventView;
+  href: string;
+  onReview: () => void;
+  onEditReview: () => void;
+  onRemoved: () => void;
+}) {
+  const { review } = event;
+
+  return (
+    <article className="space-y-3">
+      <AppTransitionLink
+        href={href}
+        photo={{
+          imageUrl: event.recipeImageUrl,
+          previewImageUrl: event.recipePreviewImageUrl,
+          dominantColor: null,
+          title: event.recipeTitle,
+        }}
+        className="press block rounded-panel text-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
+      >
+        <div data-photo className="relative h-44 overflow-hidden rounded-panel bg-secondary">
+          {event.recipeImageUrl ? (
+            <RecipeImage
+              src={event.recipeImageUrl}
+              previewSrc={event.recipePreviewImageUrl}
+              alt=""
+              fill
+              className="object-cover"
+              sizes="(max-width: 640px) 100vw, 1000px"
+            />
+          ) : null}
+          <div aria-hidden="true" className="scrim absolute inset-0" />
+          <h3 className="absolute inset-x-[1.125rem] bottom-[1.125rem] line-clamp-3 text-2xl font-bold leading-[1.1]">{event.recipeTitle}</h3>
+          {review ? <RatingPill rating={review.ratingValue} className="absolute right-3 top-3" /> : null}
+        </div>
+      </AppTransitionLink>
+
+      {review ? (
+        <div className="space-y-2 px-1">
+          {review.note ? <p>{review.note}</p> : null}
+          <p className="text-sm text-muted-foreground">
+            {formatRatingValue(review.ratingValue)} out of 5 by {review.reviewerName}
+          </p>
+          {review.imageUrl ? (
+            // Review photos are trusted public Blob URLs.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={review.imageUrl} alt={`Photo from ${review.reviewerName}'s review`} className="max-h-56 w-full rounded-tile object-cover" />
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        {review?.canEdit ? (
+          <Button type="button" variant="secondary" onClick={onEditReview}>
+            Edit review
+          </Button>
+        ) : null}
+        {!review && event.canAddReview ? (
+          <Button type="button" variant="gold" onClick={onReview}>
+            Review
+          </Button>
+        ) : null}
+        {review?.canDelete ? <ReviewDeleteButton reviewId={review.reviewId} /> : null}
+        {event.canDelete ? <HistoryEventDeleteButton eventId={event.eventId} onSuccess={onRemoved} /> : null}
+      </div>
+    </article>
+  );
+}
+
+/** Stands in for the navigation on phones and stays under the header on larger screens. */
+function SelectionBar({ media, title, status, children }: { media?: ReactNode; title: string; status: string; children: ReactNode }) {
+  return (
+    <aside className="fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-50 mx-auto flex max-w-md animate-rise flex-col gap-3 rounded-panel bg-card p-3 shadow-control md:sticky md:inset-x-auto md:bottom-auto md:top-24 md:z-30 md:mx-0 md:max-w-none md:flex-row md:items-center md:justify-between">
+      <div className="flex min-w-0 items-center gap-3 px-1.5">
+        {media}
+        <div className="min-w-0">
+          <p className="truncate text-lg font-bold leading-tight">{title}</p>
+          <p role="status" className="text-[0.9375rem] text-muted-foreground">{status}</p>
+        </div>
+      </div>
+      <div className="flex shrink-0 gap-2">{children}</div>
+    </aside>
+  );
+}
+
+/** Slides the days in from the side the reader is travelling towards. */
+function useMonthSlide(month: string) {
+  const gridRef = useRef<HTMLDivElement>(null);
+  const shownMonth = useRef(month);
+
+  useLayoutEffect(() => {
+    const direction = Math.sign(month.localeCompare(shownMonth.current));
+    shownMonth.current = month;
+    if (!direction || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    gridRef.current?.animate(
+      [{ opacity: 0, transform: `translateX(${direction * 40}px)` }, { opacity: 1, transform: "none" }],
+      { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }, [month]);
+
+  return gridRef;
+}
+
+function pickMeals({ days, today }: RecipeHistoryPageView) {
+  const events = days.flatMap((day) => day.events);
+  const upcoming = events.filter((event) => event.date >= today);
+  const past = events.filter((event) => event.date < today).reverse();
+  return {
+    upcoming,
+    toReview: past.filter((event) => event.canAddReview && !event.review).slice(0, MAX_MEALS_TO_REVIEW),
+    glowImageUrl: [...upcoming, ...past].find((event) => event.recipeImageUrl)?.recipeImageUrl ?? null,
+  };
+}
+
+/** Two weeks to choose from, starting on the first free day unless a day was tapped. */
+function getAddMealDays({ days, month, today }: RecipeHistoryPageView, date: string | null) {
+  const isNearToday = date !== null && date >= today && date < addDays(today, ADD_MEAL_DAY_COUNT);
+  const firstDay = date === null ? (month > today.slice(0, 7) ? `${month}-01` : today) : isNearToday ? today : date;
+  const busyDates = new Set(days.filter((day) => day.events.length > 0).map((day) => day.date));
+  const choices = expandDayRange(firstDay, addDays(firstDay, ADD_MEAL_DAY_COUNT - 1)).map((entry) => ({
+    date: entry,
+    hasMeals: busyDates.has(entry),
+  }));
+  return { days: choices, initialDate: date ?? choices.find((choice) => !choice.hasMeals)?.date ?? firstDay };
+}
+
+function addDays(date: string, count: number) {
+  const next = new Date(`${date}T00:00:00.000Z`);
+  next.setUTCDate(next.getUTCDate() + count);
+  return next.toISOString().slice(0, 10);
+}
+
+function formatDayCount(count: number) {
+  return `${count} ${count === 1 ? "day" : "days"}`;
 }

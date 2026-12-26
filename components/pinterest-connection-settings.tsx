@@ -1,7 +1,5 @@
 "use client";
 
-import { Settings2 } from "lucide-react";
-
 import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,32 +16,27 @@ export function PinterestConnectionSettings() {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline">
-          <Settings2 className="h-4 w-4" />
-          Settings
+        <Button type="button" variant="secondary">
+          Disconnect
         </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Pinterest settings</DialogTitle>
+          <DialogTitle>Disconnect Pinterest?</DialogTitle>
           <DialogDescription>
-            Disconnecting removes this kitchen&apos;s Pinterest connection.
+            Boards stop syncing. Your recipes stay, and you can reconnect at any time.
           </DialogDescription>
         </DialogHeader>
-        <div className="mt-4 rounded-2xl border border-destructive/30 p-4">
-          <p className="text-sm font-medium">Disconnect Pinterest</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            You can reconnect a Pinterest account at any time.
-          </p>
-          <ActionForm
-            action={disconnectPinterestAction}
-            buttonVariant="destructive"
-            confirmMessage="Disconnect Pinterest? Boards stop syncing until you reconnect. Your recipes stay in your library."
-            buttonClassName="mt-4"
-          >
-            Disconnect Pinterest
-          </ActionForm>
-        </div>
+        <ActionForm
+          action={disconnectPinterestAction}
+          buttonVariant="destructive"
+          buttonSize="lg"
+          confirmMessage="Disconnect Pinterest? Boards stop syncing until you reconnect. Your recipes stay in your library."
+          className="mt-5"
+          buttonClassName="w-full"
+        >
+          Disconnect Pinterest
+        </ActionForm>
       </DialogContent>
     </Dialog>
   );

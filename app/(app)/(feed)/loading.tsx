@@ -4,7 +4,7 @@ import { PageShell } from "@/components/page-shell";
 
 export default function FeedLoading() {
   return (
-    <PageShell>
+    <PageShell className="max-w-none">
       <FeedLoadingScrollLock />
       <FeedPageSkeleton />
     </PageShell>

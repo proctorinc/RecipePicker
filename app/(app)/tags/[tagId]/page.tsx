@@ -1,13 +1,12 @@
-import { Bookmark, Hash } from "lucide-react";
 import { notFound } from "next/navigation";
 
 import { HomeFeedShell } from "@/components/home-feed-shell";
-import { PageShell } from "@/components/page-shell";
-import { Icon } from "@/components/ui/icon";
+import { PageGlow } from "@/components/page-glow";
+import { PageIntro, PageShell } from "@/components/page-shell";
+import { formatRecipeCount } from "@/components/tag-collections";
 import { readFeedFilters } from "@/lib/feed-filters";
 import { requireHouseholdContext } from "@/lib/server/auth";
-import { getFeedPinsPage, getRecipeTag } from "@/lib/server/queries";
-import { SAVE_FOR_LATER_TAG_NORMALIZED_NAME } from "@/lib/recipe-tags";
+import { getFeedPinsPage, getRecipeTagCollections } from "@/lib/server/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -21,31 +20,22 @@ export default async function TagPage({
   const [{ tagId }, feedParams] = await Promise.all([params, searchParams]);
   const query = typeof feedParams.q === "string" ? feedParams.q : "";
   const filters = readFeedFilters(feedParams);
-  const [{ householdId }, tag] = await Promise.all([requireHouseholdContext(), getRecipeTag(tagId)]);
-  if (!tag) notFound();
+  const [{ householdId }, collections] = await Promise.all([requireHouseholdContext(), getRecipeTagCollections()]);
+  const collection = collections.find((entry) => entry.tagId === tagId);
+  if (!collection) notFound();
   const page = await getFeedPinsPage({ tagId, searchText: query, filters });
-  const CollectionIcon = tag.name.toLocaleLowerCase() === SAVE_FOR_LATER_TAG_NORMALIZED_NAME
-    ? Bookmark
-    : Hash;
+  const glow = collection.previewRecipes[0];
+
   return (
-    <PageShell>
+    <PageShell className="max-w-none">
+      <PageGlow imageUrl={glow?.imageUrl} color={glow?.dominantColor} />
       <HomeFeedShell
         householdId={householdId}
         initialPage={page}
         initialQuery={query}
         initialFilters={filters}
         tagId={tagId}
-        header={
-          <div className="px-2">
-            <h1 className="flex items-center gap-2 font-[family-name:var(--font-serif)] text-3xl font-semibold">
-              <Icon icon={CollectionIcon} size="md" />
-              {tag.name}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              Recipes in this collection
-            </p>
-          </div>
-        }
+        header={<PageIntro title={collection.name} description={formatRecipeCount(collection.recipeCount)} />}
       />
     </PageShell>
   );

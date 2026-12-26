@@ -42,9 +42,9 @@ export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
   const display = getPinterestSyncProgressDisplay(currentRun);
 
   return (
-    <div className="rounded-[18px] border border-border/60 bg-secondary/20 px-4 py-3 text-sm">
-      <div className="flex items-center gap-2 font-medium">
-        <ActivityIndicator label="Pinterest sync in progress" className="h-4 w-4" />
+    <div className="rounded-tile bg-secondary p-4 text-[0.9375rem]">
+      <div className="flex items-center gap-2 font-semibold">
+        <ActivityIndicator label="Pinterest sync in progress" />
         <span>Pinterest sync in progress</span>
       </div>
 
@@ -58,16 +58,16 @@ export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
           aria-valuemax={100}
           aria-valuemin={0}
           aria-valuenow={display.percentComplete}
-          className="mt-2 h-2 overflow-hidden rounded-full bg-secondary"
+          className="mt-2 h-2 overflow-hidden rounded-full bg-card"
           role="progressbar"
         >
-          <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${display.percentComplete}%` }} />
+          <div className="h-full rounded-full bg-primary transition-[width] duration-300 ease-kitchen" style={{ width: `${display.percentComplete}%` }} />
         </div>
       ) : null}
 
       {display.state === "normal" ? (
         <div className="mt-2 space-y-2">
-          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+          <div className="flex items-center text-muted-foreground">
             <span>{display.processedPinCount} / {display.expectedPinCount} pins</span>
             <ProgressInfo />
           </div>
@@ -76,10 +76,10 @@ export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
             aria-valuemax={100}
             aria-valuemin={0}
             aria-valuenow={display.percentComplete}
-            className="h-2 overflow-hidden rounded-full bg-secondary"
+            className="h-2 overflow-hidden rounded-full bg-card"
             role="progressbar"
           >
-            <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${display.percentComplete}%` }} />
+            <div className="h-full rounded-full bg-primary transition-[width] duration-300 ease-kitchen" style={{ width: `${display.percentComplete}%` }} />
           </div>
           <p className="text-muted-foreground">{display.percentComplete}% complete</p>
           {display.timeRemainingMs !== null ? <p className="text-muted-foreground">Time remaining: {formatPinterestSyncTimeRemaining(display.timeRemainingMs)}</p> : null}
@@ -88,7 +88,7 @@ export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
 
       {display.state === "overtime" ? (
         <div className="mt-2 flex items-center gap-2 text-muted-foreground">
-          <ActivityIndicator label="Processing additional pins" className="h-4 w-4" />
+          <ActivityIndicator label="Processing additional pins" />
           <span>{display.processedPinCount} pins processed · Processing additional pins</span>
         </div>
       ) : null}
@@ -99,10 +99,10 @@ export function PinterestSyncProgress({ run }: { run: SyncProgressRun }) {
 function ProgressInfo() {
   return (
     <span className="group relative inline-flex">
-      <button aria-label="About Pinterest sync progress" className="rounded-full text-muted-foreground outline-offset-2 hover:text-foreground focus-visible:outline" type="button">
-        <Icon aria-hidden="true" icon={Info} size="xs" />
+      <button aria-label="About Pinterest sync progress" className="-my-3 flex size-11 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" type="button">
+        <Icon icon={Info} size="sm" />
       </button>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 w-64 -translate-x-1/2 rounded-lg bg-foreground px-3 py-2 text-xs text-background opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" role="tooltip">
+      <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-2 w-64 -translate-x-1/2 rounded-tile bg-foreground px-4 py-3 text-sm text-background opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" role="tooltip">
         Pin totals and time remaining are approximate and are based on the most recent successful sync of this type.
       </span>
     </span>

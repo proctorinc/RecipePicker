@@ -1,9 +1,11 @@
 import { SignIn } from "@clerk/nextjs";
 
+import { WelcomeScreen } from "@/components/welcome-screen";
+
 export default function SignInPage() {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-grain px-4 py-12">
+    <WelcomeScreen>
       <SignIn />
-    </main>
+    </WelcomeScreen>
   );
 }

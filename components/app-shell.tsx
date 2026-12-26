@@ -1,53 +1,17 @@
 import type { ReactNode } from "react";
-import {
-  Sparkles,
-  Calendar,
-  ShoppingCart,
-  Settings2,
-  LayoutDashboard,
-  Plus,
-  Tag,
-} from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { AppShellProgress } from "@/components/app-route-transition";
 import { AppShellUserButton } from "@/components/app-shell-user-button";
 import { AppTransitionLink } from "@/components/app-transition-link";
+import { DesktopNav } from "@/components/desktop-nav";
+import { KitchenSummaryMenu } from "@/components/kitchen-summary-menu";
 import { MobileAwareAppHeader } from "@/components/mobile-aware-app-header";
+import { MobileNav } from "@/components/mobile-nav";
 import { RecipeHeaderBackButton, RecipeHeaderBackButtonProvider } from "@/components/recipe-header-back-button";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { MobileNav } from "@/components/mobile-nav";
-import { KitchenSummaryMenu } from "@/components/kitchen-summary-menu";
-import { ShellNavLink } from "@/components/shell-nav-link";
 import type { HouseholdCookRatingView } from "@/types/view-models";
-
-const baseLinks = [
-  {
-    href: "/shopping-cart",
-    label: "Shopping cart",
-    icon: ShoppingCart,
-  },
-  {
-    href: "/history",
-    label: "History",
-    icon: Calendar,
-  },
-  {
-    href: "/",
-    label: "Recipes",
-    icon: LayoutDashboard,
-  },
-  {
-    href: "/tags",
-    label: "Tags",
-    icon: Tag,
-  },
-  {
-    href: "/settings",
-    label: "Settings",
-    icon: Settings2,
-  },
-];
 
 export async function AppShell({
   children,
@@ -68,90 +32,36 @@ export async function AppShell({
   showSettings?: boolean;
   mobileProfileLinksToSettings?: boolean;
 }) {
-  const visibleBaseLinks = showSettings
-    ? baseLinks
-    : baseLinks.filter((link) => link.href !== "/settings");
-  const links = showAiPicker
-    ? [
-        visibleBaseLinks[0],
-        {
-          href: "/picker",
-          label: "AI Picker",
-          icon: Sparkles,
-        },
-        ...visibleBaseLinks.slice(1),
-      ]
-    : visibleBaseLinks;
+  const kitchen = { householdName, householdLogoUrl, cooks, showAiPicker };
 
   return (
     <RecipeHeaderBackButtonProvider>
-      <div className="min-h-screen bg-grain pb-16">
-        <MobileAwareAppHeader
-          mobileLogo={
-            <KitchenSummaryMenu
-              householdName={householdName}
-              householdLogoUrl={householdLogoUrl}
-              cooks={cooks}
-              size="small"
-            />
-          }
-        >
-        <AppShellProgress />
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-1">
-            <RecipeHeaderBackButton />
-            <KitchenSummaryMenu
-              householdName={householdName}
-              householdLogoUrl={householdLogoUrl}
-              cooks={cooks}
-              size="large"
-            />
-          </div>
-
-          <nav className="hidden items-center gap-2 md:flex">
-            <Button asChild className="rounded-full">
-              <AppTransitionLink
-                href="/recipe/new"
-                className="flex items-center gap-2"
-              >
-                <Icon icon={Plus} size="sm" />
-                Create recipe
-              </AppTransitionLink>
-            </Button>
-            {links.map((link) => (
-              <Button
-                key={link.href}
-                asChild
-                variant="ghost"
-                className="bg-transparent"
-              >
-                <ShellNavLink
-                  href={link.href}
-                  className="flex items-center gap-2"
-                  pendingClassName="opacity-60"
-                >
-                  {"icon" in link && link.icon ? (
-                    <Icon icon={link.icon} size="sm" />
-                  ) : null}
-                  {link.label}
-                </ShellNavLink>
+      <AppShellProgress />
+      {/* `isolate` keeps page glows above the page background and below its content. */}
+      <div className="relative isolate min-h-screen">
+        <MobileAwareAppHeader mobileLogo={<KitchenSummaryMenu {...kitchen} size="small" />}>
+          <div className="mx-auto grid h-[5.5rem] max-w-[82rem] grid-cols-[1fr_auto_1fr] items-center gap-4 px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-1">
+              <RecipeHeaderBackButton />
+              <KitchenSummaryMenu {...kitchen} size="large" />
+            </div>
+            <DesktopNav showAiPicker={showAiPicker} showSettings={showSettings} />
+            <div className="flex items-center justify-end gap-3">
+              <Button asChild size="icon" aria-label="Add a recipe" title="Add a recipe">
+                <AppTransitionLink href="/recipe/new">
+                  <Icon icon={Plus} size="md" />
+                </AppTransitionLink>
               </Button>
-            ))}
-          </nav>
-
-          <AppShellUserButton />
-        </div>
+              <AppShellUserButton />
+            </div>
+          </div>
         </MobileAwareAppHeader>
 
-        <main className="mx-auto flex w-full max-w-7xl flex-col px-2 pb-24 pt-16 sm:px-6 md:pb-4 md:pt-24 lg:px-8">
-        {topContent ? (
-          <div className="w-screen self-center">{topContent}</div>
-        ) : null}
-        <div className="flex flex-col gap-8">{children}</div>
+        <main className="mx-auto flex w-full max-w-[76rem] flex-col px-3 pb-32 pt-[var(--shell-top)] md:px-6 md:pb-16 lg:px-8">
+          {topContent ? <div className="w-screen self-center">{topContent}</div> : null}
+          {children}
         </main>
-        <MobileNav
-          profileLinksToSettings={mobileProfileLinksToSettings}
-        />
+        <MobileNav profileLinksToSettings={mobileProfileLinksToSettings} />
       </div>
     </RecipeHeaderBackButtonProvider>
   );

@@ -36,7 +36,7 @@ export function RecipeDescription({ description }: { description: string }) {
         ref={descriptionRef}
         id={descriptionId}
         className={cn(
-          "whitespace-pre-wrap text-sm text-muted-foreground sm:text-base",
+          "whitespace-pre-wrap leading-relaxed text-muted-foreground",
           !isExpanded && "line-clamp-4",
         )}
       >
@@ -48,7 +48,7 @@ export function RecipeDescription({ description }: { description: string }) {
           aria-controls={descriptionId}
           aria-expanded={isExpanded}
           onClick={() => setIsExpanded((expanded) => !expanded)}
-          className="mt-1 text-sm font-medium text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          className="-mb-2 flex min-h-11 items-center rounded-full font-semibold underline underline-offset-4 outline-none transition-colors hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {isExpanded ? "Show less" : "Show more"}
         </button>

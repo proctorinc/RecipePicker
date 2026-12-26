@@ -1,17 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Fraunces, Manrope } from "next/font/google";
+import { Parkinsans } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 
 import { Providers } from "@/components/providers";
+import { clerkAppearance } from "@/lib/clerk-appearance";
+import { THEME_COLORS, THEME_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
-const fraunces = Fraunces({
-  subsets: ["latin"],
-  variable: "--font-serif",
-});
-
-const manrope = Manrope({
+const parkinsans = Parkinsans({
   subsets: ["latin"],
   variable: "--font-sans",
 });
@@ -22,13 +19,24 @@ export const metadata: Metadata = {
     "Browse Pinterest-sourced recipes and manage sync and extraction flows.",
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: THEME_COLORS.light,
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="en" className={`${fraunces.variable} ${manrope.variable}`}>
+    // The theme script adds the `dark` class before React takes over.
+    <html lang="en" className={parkinsans.variable} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="font-sans antialiased">
-        <ClerkProvider>
+        <ClerkProvider appearance={clerkAppearance}>
           <Providers>{children}</Providers>
         </ClerkProvider>
       </body>

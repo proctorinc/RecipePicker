@@ -1,7 +1,9 @@
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { IngredientReviewTable } from "@/components/ingredient-review-table";
 import { IngredientCatalog } from "@/components/ingredient-catalog";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageIntro } from "@/components/page-shell";
+import { SettingsPanel } from "@/components/settings-panel";
+import { buttonVariants } from "@/components/ui/button";
 import { requireHouseholdContext } from "@/lib/server/auth";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
 import { isAuthorizationError } from "@/lib/server/errors";
@@ -46,51 +48,44 @@ export default async function IngredientSettingsPage({
   const nextHref = `/settings/ingredients?page=${queue.page + 1}${recipeParam}`;
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Ingredient review</CardTitle>
-          <CardDescription>
-            Review what the parser understood, decide whether each phrase should match an existing ingredient or become a new one,
-            and save reusable knowledge for future imports.
-          </CardDescription>
-          {recipeId ? <p className="text-sm text-muted-foreground">Filtered to one recipe’s pending ingredient matches.</p> : null}
-        </CardHeader>
-        <CardContent className="space-y-5">
-          {queue.totalCount > 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
-              <p>
-                Showing {startItem}-{endItem} of {queue.totalCount} pending ingredients
-              </p>
-              {queue.totalPages > 1 ? (
-                <div className="flex items-center gap-2">
-                  <PageLink href={queue.page > 1 ? previousHref : null}>Previous</PageLink>
-                  <span>
-                    Page {queue.page} of {queue.totalPages}
-                  </span>
-                  <PageLink href={queue.page < queue.totalPages ? nextHref : null}>Next</PageLink>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <IngredientReviewTable
-            items={queue.items}
-            page={queue.page}
-            recipeId={recipeId ?? null}
-            aiEnabled={aiConnectionStatus === "active"}
-          />
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader><CardTitle>Ingredient catalog</CardTitle><CardDescription>See each ingredient’s family at a glance. Use Edit to organize a family or merge duplicates.</CardDescription></CardHeader>
-        <CardContent><IngredientCatalog catalog={catalog} recipeId={recipeId} /></CardContent>
-      </Card>
-    </div>
+    <>
+      <PageIntro title="Ingredients" />
+
+      <SettingsPanel
+        title="To review"
+        description={recipeId ? "Showing one recipe's ingredients." : undefined}
+        order={1}
+      >
+        <IngredientReviewTable
+          items={queue.items}
+          page={queue.page}
+          recipeId={recipeId ?? null}
+          aiEnabled={aiConnectionStatus === "active"}
+        />
+        {queue.totalCount > 0 ? (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-[0.9375rem] text-muted-foreground">
+            <p>
+              {startItem}–{endItem} of {queue.totalCount}
+            </p>
+            {queue.totalPages > 1 ? (
+              <div className="flex items-center gap-2">
+                <PageLink href={queue.page > 1 ? previousHref : null}>Previous</PageLink>
+                <PageLink href={queue.page < queue.totalPages ? nextHref : null}>Next</PageLink>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </SettingsPanel>
+
+      <SettingsPanel id="catalog" title="Catalog" description="Group ingredients into families, or merge duplicates." order={2}>
+        <IngredientCatalog catalog={catalog} recipeId={recipeId} />
+      </SettingsPanel>
+    </>
   );
 }
 
 function PageLink({ href, children }: { href: string | null; children: string }) {
-  const className = "rounded-full border border-border px-4 py-2 text-foreground transition hover:bg-secondary aria-disabled:pointer-events-none aria-disabled:opacity-50";
+  const className = buttonVariants({ variant: "secondary", className: "aria-disabled:pointer-events-none aria-disabled:opacity-50" });
   return href
     ? <AppTransitionLink href={href} className={className}>{children}</AppTransitionLink>
     : <span aria-disabled="true" className={className}>{children}</span>;

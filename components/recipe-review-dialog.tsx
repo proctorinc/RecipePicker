@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent } from "react";
+import { ImagePlus } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -13,8 +14,8 @@ import type { ActionState } from "@/lib/actions/types";
 import { downscaleImageFile } from "@/lib/client-image";
 import { ALLOWED_UPLOAD_IMAGE_TYPES, MAX_UPLOAD_BYTES } from "@/lib/upload-limits";
 import type { RecipeReviewView } from "@/types/view-models";
+import { useObjectUrl } from "@/lib/use-object-url";
 import { formatDay, getTodayDayString } from "@/lib/utils";
-import { StarRating } from "@/components/star-rating";
 import { RatingValuePicker } from "@/components/rating-value-picker";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,7 +25,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Textarea } from "@/components/ui/textarea";
 
 const initialActionState: ActionState = {
@@ -75,6 +78,8 @@ export function RecipeReviewDialog({
   const [note, setNote] = useState(review?.note ?? "");
   const [removeImage, setRemoveImage] = useState(false);
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const selectedImageUrl = useObjectUrl(selectedImage);
+  const photoUrl = selectedImageUrl ?? (removeImage ? null : review?.imageUrl ?? null);
   const [pending, startTransition] = useTransition();
   const openDatePickerRef = useRef(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
@@ -138,29 +143,12 @@ export function RecipeReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[min(92vw,38rem)]">
+      <DialogContent className="sm:max-w-[32rem]">
         <DialogHeader>
-          <DialogTitle>
-            {review ? "Edit review" : "Add recipe review"}
-          </DialogTitle>
-          <DialogDescription>{recipeTitle}</DialogDescription>
+          <DialogTitle>{review ? "Edit review" : "How was it?"}</DialogTitle>
+          <DialogDescription className="text-base">{recipeTitle}</DialogDescription>
         </DialogHeader>
-        <div>
-          {!review && viewRecipeHref ? (
-            <Button
-              asChild
-              type="button"
-              variant="outline"
-              className="w-full mt-4"
-            >
-              <Link href={viewRecipeHref}>Review recipe</Link>
-            </Button>
-          ) : null}
-          <p className="text-xs font-light">
-            You can still resume the review after
-          </p>
-        </div>
-        <form onSubmit={submit} className="space-y-5">
+        <form onSubmit={submit} className="mt-5 space-y-5">
           <input type="hidden" name="recipeId" value={recipeId} />
           {eventId ? <input type="hidden" name="eventId" value={eventId} /> : null}
           {review ? (
@@ -169,25 +157,45 @@ export function RecipeReviewDialog({
           <input type="hidden" name="ratingValue" value={ratingValue} />
           {removeImage ? <input type="hidden" name="removeImage" value="true" /> : null}
 
-          <div className="space-y-2">
-            <p className="text-sm font-medium text-foreground">Rating</p>
-            <div className="flex items-center justify-between gap-4 rounded-[24px] border border-border/70 bg-secondary/20 px-4 py-4">
-              <StarRating value={ratingValue} />
-              <div className="flex items-center gap-2">
-                <RatingValuePicker value={ratingValue} onChange={setRatingValue} />
-                <span className="text-sm font-medium text-muted-foreground">/ 5</span>
-              </div>
-            </div>
-          </div>
+          <RatingValuePicker value={ratingValue} onChange={setRatingValue} />
+
+          {!review && viewRecipeHref ? (
+            <Button asChild variant="secondary" className="w-full">
+              <Link href={viewRecipeHref}>View recipe</Link>
+            </Button>
+          ) : null}
+
+          <label className="block space-y-2">
+            <span className="font-semibold">Notes</span>
+            <Textarea
+              name="note"
+              placeholder="What worked, and what to change next time"
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </label>
 
           {showDateField ? (
             <div className="space-y-2">
-              <span className="text-sm font-medium text-foreground">
-                Date eaten
-              </span>
+              <p className="font-semibold">Date eaten</p>
               {allowDateEditing ? (
-                <div className="flex gap-3">
-                  {!dateIncluded ? <input type="hidden" name="eatenOn" value="" /> : null}
+                <>
+                  <SegmentedControl
+                    label="Date eaten"
+                    value={dateIncluded ? "date" : "none"}
+                    onChange={(choice) => {
+                      if (choice === "none") {
+                        setEatenOn("");
+                      } else if (!dateIncluded) {
+                        openDatePickerRef.current = true;
+                        setEatenOn(getTodayDayString());
+                      }
+                    }}
+                    options={[
+                      { value: "none", label: "No date" },
+                      { value: "date", label: "Add a date" },
+                    ]}
+                  />
                   {dateIncluded ? (
                     <Input
                       ref={dateInputRef}
@@ -196,87 +204,55 @@ export function RecipeReviewDialog({
                       value={eatenOn}
                       onChange={(event) => setEatenOn(event.target.value)}
                       aria-label="Date eaten"
-                      className="h-11 w-1/2 border-primary bg-primary py-0 text-primary-foreground [color-scheme:dark]"
+                      className="animate-rise"
                       max={getTodayDayString()}
                     />
                   ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="w-1/2"
-                      onClick={() => {
-                        openDatePickerRef.current = true;
-                        setEatenOn(getTodayDayString());
-                      }}
-                    >
-                      Add a date
-                    </Button>
+                    <input type="hidden" name="eatenOn" value="" />
                   )}
-                  <Button
-                    type="button"
-                    variant={dateIncluded ? "outline" : "default"}
-                    className="w-1/2"
-                    onClick={() => setEatenOn("")}
-                  >
-                    No date
-                  </Button>
-                </div>
+                </>
               ) : (
                 <>
                   <input type="hidden" name="eatenOn" value={eatenOn} />
-                  <div className="rounded-[24px] border border-border/70 bg-secondary/20 px-4 py-3 text-sm text-foreground">
-                    {formatDay(eatenOn)}
-                  </div>
+                  <p className="text-muted-foreground">{formatDay(eatenOn)}</p>
                 </>
               )}
             </div>
           ) : null}
 
-          <label className="block space-y-2">
-            <span className="text-sm font-medium text-foreground">Notes</span>
-            <Textarea
-              name="note"
-              placeholder="What worked well, what could be better, or what you’d improve next time."
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-            />
-            <p className="text-xs font-light text-foreground px-4 text-center">
-              More detailed feedback and suggestions will help power your recipe
-              insights later!
-            </p>
-          </label>
-
           <div className="space-y-2">
-            <div>
-              <p className="text-sm font-medium text-foreground">Photo</p>
-              <p className="text-xs text-muted-foreground">Optional — take one now or choose one from your library.</p>
-            </div>
-            {review?.imageUrl && !removeImage && !selectedImage ? (
-              <div className="overflow-hidden rounded-[20px] border border-border/60 bg-secondary/20">
-                {/* Review photos are trusted public Blob URLs. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={review.imageUrl} alt="Current review photo" className="max-h-56 w-full object-cover" />
-              </div>
-            ) : null}
-            <Input
-              ref={imageInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              aria-label="Review photo"
-              onChange={(event) => {
-                const file = event.target.files?.[0] ?? null;
-                setSelectedImage(file);
-                if (file) setRemoveImage(false);
-              }}
-            />
-            {selectedImage ? <p className="text-xs text-muted-foreground">Selected: {selectedImage.name}</p> : null}
-            {review?.imageUrl && !selectedImage && !removeImage ? (
+            <p className="font-semibold">Photo</p>
+            <label className="press relative flex min-h-14 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-tile bg-secondary font-semibold focus-within:ring-2 focus-within:ring-ring">
+              {photoUrl ? (
+                // Review photos are trusted public Blob URLs, or the file just chosen.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={photoUrl} alt={selectedImage ? "Chosen photo" : "Current review photo"} className="h-52 w-full animate-fade object-cover" />
+              ) : (
+                <>
+                  <Icon icon={ImagePlus} size="md" />
+                  Add a photo
+                </>
+              )}
+              <input
+                ref={imageInputRef}
+                type="file"
+                className="sr-only"
+                accept="image/jpeg,image/png,image/webp"
+                aria-label="Review photo"
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  setSelectedImage(file);
+                  if (file) setRemoveImage(false);
+                }}
+              />
+            </label>
+            {photoUrl ? (
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={() => {
-                  setRemoveImage(true);
+                  if (!selectedImage) setRemoveImage(true);
+                  setSelectedImage(null);
                   if (imageInputRef.current) imageInputRef.current.value = "";
                 }}
               >
@@ -284,25 +260,20 @@ export function RecipeReviewDialog({
               </Button>
             ) : null}
             {removeImage ? (
-              <Button type="button" variant="ghost" size="sm" onClick={() => setRemoveImage(false)}>
+              <Button type="button" variant="ghost" onClick={() => setRemoveImage(false)}>
                 Keep current photo
               </Button>
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex gap-3">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => onOpenChange(false)}
-              >
-                {dismissLabel}
-              </Button>
-              <Button type="submit" disabled={pending}>
-                {pending ? "Saving..." : review ? "Save changes" : "Save review"}
-              </Button>
-            </div>
+          {/* Reaches past the dialog's own padding, so nothing scrolls by underneath. */}
+          <div className="sticky bottom-[calc(-1.25rem-env(safe-area-inset-bottom))] -mx-5 -mb-[calc(1.25rem+env(safe-area-inset-bottom))] flex gap-2.5 bg-popover px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6">
+            <Button type="button" size="lg" variant="secondary" onClick={() => onOpenChange(false)}>
+              {dismissLabel}
+            </Button>
+            <Button type="submit" size="lg" className="flex-1" disabled={pending} aria-busy={pending || undefined}>
+              {pending ? "Saving…" : review ? "Save changes" : "Save review"}
+            </Button>
           </div>
         </form>
       </DialogContent>

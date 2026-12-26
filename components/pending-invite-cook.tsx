@@ -6,6 +6,7 @@ import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { revokeKitchenInviteAction } from "@/lib/actions/operations";
 
 export function PendingInviteCook({ inviteToken, inviteUrl, expiresAt }: { inviteToken: string; inviteUrl: string; expiresAt: string }) {
@@ -39,16 +40,16 @@ export function PendingInviteCook({ inviteToken, inviteUrl, expiresAt }: { invit
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-primary/40 bg-primary/5 p-4">
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"><Link2 className="h-4 w-4" /></div>
+    <div className="flex items-center gap-4">
+      <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"><Icon icon={Link2} size="md" /></div>
       <div className="min-w-0 flex-1">
-        <p className="font-medium">Invited cook</p>
-        <p className="text-sm text-muted-foreground">Invite link shared · expires {expiryLabel}</p>
+        <p className="font-semibold">Invite link</p>
+        <p className="text-sm text-muted-foreground">Expires {expiryLabel}</p>
       </div>
       <div className="flex items-center gap-1">
-        <Button type="button" variant="ghost" size="icon" onClick={copyInvite} aria-label="Copy invite link"><Copy className="h-4 w-4" /></Button>
+        <Button type="button" variant="ghost" size="icon" onClick={copyInvite} aria-label="Copy invite link"><Icon icon={Copy} size="md" /></Button>
         <Button type="button" variant="ghost" size="icon" onClick={revokeInvite} disabled={isPending} aria-label="Revoke invite link">
-          {isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+          <Icon icon={isPending ? Loader2 : Trash2} size="md" className={isPending ? "animate-spin" : undefined} />
         </Button>
       </div>
     </div>

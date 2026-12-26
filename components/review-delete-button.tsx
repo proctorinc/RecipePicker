@@ -23,8 +23,8 @@ export function ReviewDeleteButton({ reviewId }: { reviewId: string }) {
   }
 
   return (
-    <Button type="button" variant="ghost" size="sm" disabled={isPending} onClick={remove}>
-      Delete
+    <Button type="button" variant="ghost" disabled={isPending} onClick={remove}>
+      {isPending ? "Deleting…" : "Delete"}
     </Button>
   );
 }

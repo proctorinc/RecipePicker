@@ -101,7 +101,7 @@ export function FeedPullToRefresh({
   return (
     <div
       aria-hidden={!isVisible}
-      className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+5.5rem+var(--pinterest-sync-indicator-height))] z-30 flex justify-center"
+      className="pointer-events-none fixed inset-x-0 top-[calc(var(--shell-top)+var(--pinterest-sync-indicator-height)+4rem)] z-20 flex justify-center"
       style={{
         opacity: isVisible ? Math.max(progress, 0.2) : 0,
         transform: `translateY(${pullDistance - REFRESH_INDICATOR_OFFSET_PX}px)`,
@@ -110,7 +110,7 @@ export function FeedPullToRefresh({
       <div
         role="status"
         aria-label={isRefreshing ? "Refreshing recipes" : "Pull down to refresh recipes"}
-        className="flex size-10 items-center justify-center rounded-full border border-border/80 bg-background/90 text-primary shadow-md backdrop-blur transition-transform duration-200 motion-reduce:transition-none"
+        className="flex size-11 items-center justify-center rounded-full bg-card text-foreground"
       >
         <Icon
           icon={RefreshCw}

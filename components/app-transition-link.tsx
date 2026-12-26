@@ -2,13 +2,17 @@
 
 import type { ComponentProps } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { useAppRouteTransition } from "@/components/app-route-transition";
+import { navigateWithPhoto, type PendingPhoto } from "@/lib/photo-transition";
 import { cn } from "@/lib/utils";
 
 type AppTransitionLinkProps = ComponentProps<typeof Link> & {
   pendingClassName?: string;
   disableWhilePending?: boolean;
+  /** Grows this photo into the recipe page. The link must contain a `data-photo` element. */
+  photo?: Omit<PendingPhoto, "href">;
 };
 
 export function AppTransitionLink({
@@ -18,9 +22,13 @@ export function AppTransitionLink({
   prefetch,
   pendingClassName,
   disableWhilePending = true,
+  photo,
+  onPointerEnter,
+  onTouchStart,
   "aria-disabled": ariaDisabled,
   ...props
 }: AppTransitionLinkProps) {
+  const router = useRouter();
   const { pendingHref, startNavigation } = useAppRouteTransition();
   const hrefString = typeof href === "string" ? href : href.toString();
   const isPending = pendingHref === hrefString;
@@ -35,6 +43,15 @@ export function AppTransitionLink({
       prefetch={prefetch === false ? false : null}
       aria-disabled={isDisabled || undefined}
       className={cn(className, isPending && pendingClassName)}
+      // The loading state is ready by the time a photo is tapped, so it can start growing at once.
+      onPointerEnter={(event) => {
+        onPointerEnter?.(event);
+        if (photo) router.prefetch(hrefString);
+      }}
+      onTouchStart={(event) => {
+        onTouchStart?.(event);
+        if (photo) router.prefetch(hrefString);
+      }}
       onClick={(event) => {
         if (isDisabled) {
           event.preventDefault();
@@ -55,7 +72,13 @@ export function AppTransitionLink({
         }
 
         const isNewNavigation = startNavigation(hrefString);
-        if (!isNewNavigation && disableWhilePending) event.preventDefault();
+        if (!isNewNavigation) {
+          if (disableWhilePending) event.preventDefault();
+          return;
+        }
+        if (photo && navigateWithPhoto(event.currentTarget, { ...photo, href: hrefString }, () => router.push(hrefString))) {
+          event.preventDefault();
+        }
       }}
     />
   );

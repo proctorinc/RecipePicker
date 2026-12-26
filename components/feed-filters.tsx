@@ -1,154 +1,153 @@
 "use client";
 
-import { Filter } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { ChevronDown, ListFilter } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import {
   defaultFeedFilters,
   type FeedFilters,
 } from "@/lib/feed-filters";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
 
 const ratingOptions = Array.from({ length: 11 }, (_, index) => index / 2);
 
 export function FeedFilters({
   filters,
+  activeCount,
   onApply,
   open,
   onOpenChange,
 }: {
   filters: FeedFilters;
+  activeCount: number;
   onApply: (filters: FeedFilters) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const [draft, setDraft] = useState(filters);
-  const filterPanelId = useId();
+  const isRangeInvalid = draft.minRating !== null && draft.maxRating !== null && draft.minRating > draft.maxRating;
 
   useEffect(() => {
     if (!open) setDraft(filters);
   }, [filters, open]);
 
   return (
-    <div className="contents">
-      <button
-        type="button"
-        className="shrink-0 rounded-full p-2 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-        aria-label={open ? "Close feed filters" : "Open feed filters"}
-        aria-controls={filterPanelId}
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogTrigger
+        aria-label={activeCount > 0 ? `Open feed filters, ${activeCount} active` : "Open feed filters"}
+        className={cn(
+          "press relative flex size-[3.25rem] shrink-0 items-center justify-center rounded-full shadow-control outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          activeCount > 0 ? "bg-primary text-primary-foreground" : "bg-card text-foreground",
+        )}
       >
-        <Icon icon={Filter} size="sm" />
-      </button>
-      <div
-        id={filterPanelId}
-        aria-hidden={!open}
-        inert={!open}
-        className={`col-span-2 grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none ${open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
-      >
-        <div className="min-h-0 overflow-hidden">
-          <div className="space-y-5 border-t border-border/70 px-1 pb-1 pt-5">
-            <fieldset className="space-y-3">
-              <legend className="text-sm font-medium">Ratings</legend>
-              <div className="grid grid-cols-3 gap-2">
-                {(["all", "rated", "unrated"] as const).map((value) => (
-                  <Button
-                    key={value}
-                    type="button"
-                    size="sm"
-                    variant={draft.rating === value ? "secondary" : "outline"}
-                    onClick={() => setDraft((current) => ({
-                      ...current,
-                      rating: value,
-                      minRating: value === "unrated" ? null : current.minRating,
-                      maxRating: value === "unrated" ? null : current.maxRating,
-                    }))}
-                  >
-                    {value === "all" ? "Any" : value === "rated" ? "Rated" : "Unrated"}
-                  </Button>
-                ))}
-              </div>
-              {draft.rating !== "unrated" ? (
-                <div className="grid grid-cols-2 gap-3">
-                  <RatingSelect
-                    label="Minimum rating"
-                    value={draft.minRating}
-                    onChange={(minRating) => setDraft((current) => ({
-                      ...current,
-                      rating: minRating === null ? current.rating : "rated",
-                      minRating,
-                    }))}
-                  />
-                  <RatingSelect
-                    label="Maximum rating"
-                    value={draft.maxRating}
-                    onChange={(maxRating) => setDraft((current) => ({
-                      ...current,
-                      rating: maxRating === null ? current.rating : "rated",
-                      maxRating,
-                    }))}
-                  />
-                </div>
-              ) : null}
-            </fieldset>
+        <Icon icon={ListFilter} size="md" />
+        {activeCount > 0 ? (
+          <span
+            key={activeCount}
+            className="absolute -right-0.5 -top-0.5 flex size-6 animate-pop items-center justify-center rounded-full bg-gold text-sm font-bold text-gold-foreground dark:bg-foreground dark:text-background"
+          >
+            {activeCount}
+          </span>
+        ) : null}
+      </DialogTrigger>
+      <DialogContent aria-describedby={undefined} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Filter recipes</DialogTitle>
+        </DialogHeader>
 
-            <fieldset className="space-y-3">
-              <legend className="text-sm font-medium">Calendar</legend>
-              <div className="grid grid-cols-3 gap-2">
-                {(["all", "eaten", "not_eaten"] as const).map((value) => (
-                  <Button
-                    key={value}
-                    type="button"
-                    size="sm"
-                    variant={draft.calendar === value ? "secondary" : "outline"}
-                    onClick={() => setDraft((current) => ({ ...current, calendar: value }))}
-                  >
-                    {value === "all" ? "Any" : value === "eaten" ? "Eaten" : "Not eaten"}
-                  </Button>
-                ))}
+        <div className="mt-6 space-y-6">
+          <fieldset className="space-y-3">
+            <legend className="font-semibold">Ratings</legend>
+            <SegmentedControl
+              label="Ratings"
+              value={draft.rating}
+              onChange={(rating) => setDraft((current) => ({
+                ...current,
+                rating,
+                minRating: rating === "unrated" ? null : current.minRating,
+                maxRating: rating === "unrated" ? null : current.maxRating,
+              }))}
+              options={[
+                { value: "all", label: "Any" },
+                { value: "rated", label: "Rated" },
+                { value: "unrated", label: "Unrated" },
+              ]}
+            />
+            {draft.rating !== "unrated" ? (
+              <div className="grid grid-cols-2 gap-3">
+                <RatingSelect
+                  label="Minimum rating"
+                  value={draft.minRating}
+                  onChange={(minRating) => setDraft((current) => ({
+                    ...current,
+                    rating: minRating === null ? current.rating : "rated",
+                    minRating,
+                  }))}
+                />
+                <RatingSelect
+                  label="Maximum rating"
+                  value={draft.maxRating}
+                  onChange={(maxRating) => setDraft((current) => ({
+                    ...current,
+                    rating: maxRating === null ? current.rating : "rated",
+                    maxRating,
+                  }))}
+                />
               </div>
-            </fieldset>
+            ) : null}
+            {isRangeInvalid ? (
+              <p role="alert" className="text-sm text-destructive">Minimum rating cannot exceed the maximum.</p>
+            ) : null}
+          </fieldset>
 
-            <div className="flex items-center justify-between gap-4 rounded-2xl border border-border/70 bg-background/40 p-4">
-              <div>
-                <p className="text-sm font-medium">Ready to cook</p>
-                <p className="text-sm text-muted-foreground">Only show recipes with ready instructions.</p>
-              </div>
-              <Switch
-                checked={draft.readyOnly}
-                onCheckedChange={(readyOnly) => setDraft((current) => ({ ...current, readyOnly }))}
-                aria-label="Only show ready to cook recipes"
-              />
-            </div>
-          </div>
+          <fieldset className="space-y-3">
+            <legend className="font-semibold">Calendar</legend>
+            <SegmentedControl
+              label="Calendar"
+              value={draft.calendar}
+              onChange={(calendar) => setDraft((current) => ({ ...current, calendar }))}
+              options={[
+                { value: "all", label: "Any" },
+                { value: "eaten", label: "Eaten" },
+                { value: "not_eaten", label: "Not eaten" },
+              ]}
+            />
+          </fieldset>
 
-          <div className="flex justify-between gap-3 pt-1">
-            <Button type="button" variant="ghost" onClick={() => setDraft(defaultFeedFilters)}>
-              Reset
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                if (draft.minRating !== null && draft.maxRating !== null && draft.minRating > draft.maxRating) {
-                  return;
-                }
-                onApply(draft);
-                onOpenChange(false);
-              }}
-              disabled={draft.minRating !== null && draft.maxRating !== null && draft.minRating > draft.maxRating}
-            >
-              Show recipes
-            </Button>
-          </div>
-          {draft.minRating !== null && draft.maxRating !== null && draft.minRating > draft.maxRating ? (
-            <p className="text-sm text-destructive">Minimum rating cannot exceed the maximum.</p>
-          ) : null}
+          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4">
+            <span className="font-semibold">Ready to cook</span>
+            <Switch
+              checked={draft.readyOnly}
+              onCheckedChange={(readyOnly) => setDraft((current) => ({ ...current, readyOnly }))}
+              aria-label="Only show ready to cook recipes"
+            />
+          </label>
         </div>
-      </div>
-    </div>
+
+        <div className="mt-6 flex gap-3">
+          <Button type="button" variant="secondary" size="lg" onClick={() => setDraft(defaultFeedFilters)}>
+            Reset
+          </Button>
+          <Button
+            type="button"
+            size="lg"
+            className="flex-1"
+            onClick={() => {
+              onApply(draft);
+              onOpenChange(false);
+            }}
+            disabled={isRangeInvalid}
+          >
+            Show recipes
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -164,14 +163,17 @@ function RatingSelect({
   return (
     <label className="space-y-1.5 text-sm font-medium">
       <span>{label}</span>
-      <select
-        value={value ?? ""}
-        onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}
-        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <option value="">Any</option>
-        {ratingOptions.map((rating) => <option key={rating} value={rating}>{rating} stars</option>)}
-      </select>
+      <span className="relative block">
+        <select
+          value={value ?? ""}
+          onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}
+          className="h-12 w-full appearance-none rounded-full border border-input bg-background px-5 pr-11 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <option value="">Any</option>
+          {ratingOptions.map((rating) => <option key={rating} value={rating}>{rating} stars</option>)}
+        </select>
+        <Icon icon={ChevronDown} size="sm" className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2" />
+      </span>
     </label>
   );
 }

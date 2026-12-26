@@ -1,25 +1,11 @@
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { LocalDateTime } from "@/components/local-date-time";
 import { KitchenSettingsForm } from "@/components/kitchen-settings-form";
 import { KitchenInviteButton } from "@/components/kitchen-invite-button";
 import { MembershipActionButton } from "@/components/membership-action-button";
+import { PageIntro } from "@/components/page-shell";
 import { PendingInviteCook } from "@/components/pending-invite-cook";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { cn } from "@/lib/utils";
+import { SettingsPanel } from "@/components/settings-panel";
 import { getHouseholdInviteUrl } from "@/lib/household-invite-url";
 import {
   leaveKitchenAction,
@@ -56,158 +42,88 @@ export default async function MembersPage() {
     : null;
 
   return (
-    <div className="space-y-6">
+    <>
+      <PageIntro title="Kitchen" />
+
       {canManageSettings ? (
-        <Card>
-          <CardContent className="p-4 sm:p-6">
-            <KitchenSettingsForm
-              name={context.householdName}
-              logoUrl={context.householdLogoUrl}
-            />
-          </CardContent>
-        </Card>
+        <SettingsPanel order={1}>
+          <KitchenSettingsForm
+            name={context.householdName}
+            logoUrl={context.householdLogoUrl}
+          />
+        </SettingsPanel>
       ) : null}
 
-      <Card>
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <div className="space-y-1.5">
-            <CardTitle>Cooks</CardTitle>
-            <CardDescription>
-              {canManageSettings
-                ? "Can't have too many cooks in this kitchen! Share to add more people to your family"
-                : `Everyone who cooks in ${context.householdName}`}
-            </CardDescription>
-          </div>
-          {isOwner ? (
-            <KitchenInviteButton
-              kitchenName={context.householdName}
-              inviteUrl={inviteUrl}
-            />
-          ) : null}
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-3 md:hidden">
-            {members.map((member) => (
-              <div
-                key={member.clerkUserId}
-                className="rounded-2xl border border-border/60 p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CookAvatar name={member.name} imageUrl={member.imageUrl} />
-                    <span className="font-medium">{member.name}</span>
-                    {member.isCurrentUser ? (
-                      <Badge variant="outline">You</Badge>
-                    ) : null}
-                  </div>
-                  <Badge
-                    variant={member.role === "owner" ? "success" : "secondary"}
-                  >
-                    {member.role === "owner" ? "Owner" : "Cook"}
-                  </Badge>
-                </div>
-                <p className="mt-2 text-sm text-muted-foreground">
+      <SettingsPanel
+        id="members"
+        title="Members"
+        order={2}
+        actions={isOwner ? (
+          <KitchenInviteButton kitchenName={context.householdName} inviteUrl={inviteUrl} />
+        ) : null}
+      >
+        <ul className="divide-y divide-border">
+          {members.map((member) => (
+            <li key={member.clerkUserId} className="flex flex-wrap items-center gap-x-4 gap-y-3 py-4 first:pt-1 last:pb-0">
+              <CookAvatar name={member.name} imageUrl={member.imageUrl} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">
+                  {member.name}
+                  {member.isCurrentUser ? <span className="font-normal text-muted-foreground"> (you)</span> : null}
+                </p>
+                <p className="text-sm text-muted-foreground">
                   Joined <LocalDateTime value={member.joinedAt} />
                 </p>
-                {isOwner ? <CookActions member={member} className="mt-3" /> : null}
               </div>
-            ))}
-          </div>
-          <div className="hidden md:block">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>User</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Joined</TableHead>
-                  {isOwner ? (
-                    <TableHead><span className="sr-only">Actions</span></TableHead>
-                  ) : null}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.map((member) => (
-                  <TableRow key={member.clerkUserId}>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <CookAvatar
-                          name={member.name}
-                          imageUrl={member.imageUrl}
-                        />
-                        <span className="font-medium">{member.name}</span>
-                        {member.isCurrentUser ? (
-                          <Badge variant="outline">You</Badge>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          member.role === "owner" ? "success" : "secondary"
-                        }
-                      >
-                        {member.role === "owner" ? "Owner" : "Cook"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell><LocalDateTime value={member.joinedAt} /></TableCell>
-                    {isOwner ? (
-                      <TableCell>
-                        <CookActions member={member} className="justify-end" />
-                      </TableCell>
-                    ) : null}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+              <Badge variant={member.role === "owner" ? "success" : "secondary"}>
+                {member.role === "owner" ? "Owner" : "Cook"}
+              </Badge>
+              {isOwner ? <CookActions member={member} /> : null}
+            </li>
+          ))}
           {latestInvite && inviteUrl ? (
-            <div className="mt-3">
+            <li className="pt-4">
               <PendingInviteCook
                 inviteToken={latestInvite.inviteToken}
                 inviteUrl={inviteUrl}
                 expiresAt={latestInvite.expiresAt}
               />
-            </div>
+            </li>
           ) : null}
-        </CardContent>
-      </Card>
+        </ul>
+      </SettingsPanel>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Leave kitchen</CardTitle>
-          <CardDescription>
-            {leaveBlockedReason ??
-              "You'll lose access to this kitchen's recipes, boards and history. Your reviews stay with the kitchen."}
-          </CardDescription>
-        </CardHeader>
+      <SettingsPanel
+        title="Leave kitchen"
+        order={3}
+        description={leaveBlockedReason ??
+          "You'll lose access to this kitchen's recipes, boards and history. Your reviews stay with the kitchen."}
+      >
         {leaveBlockedReason ? null : (
-          <CardContent>
-            <MembershipActionButton
-              action={leaveKitchenAction}
-              fields={{ householdId: context.householdId }}
-              confirmMessage={`Leave ${context.householdName}? You'll lose access to its recipes, and you'll need a new invite to come back.`}
-              variant="destructive"
-            >
-              Leave kitchen
-            </MembershipActionButton>
-          </CardContent>
+          <MembershipActionButton
+            action={leaveKitchenAction}
+            fields={{ householdId: context.householdId }}
+            confirmMessage={`Leave ${context.householdName}? You'll lose access to its recipes, and you'll need a new invite to come back.`}
+            variant="destructive"
+          >
+            Leave kitchen
+          </MembershipActionButton>
         )}
-      </Card>
-    </div>
+      </SettingsPanel>
+    </>
   );
 }
 
-function CookActions({ member, className }: { member: HouseholdMemberView; className?: string }) {
+function CookActions({ member }: { member: HouseholdMemberView }) {
   if (member.isCurrentUser || member.role === "owner") return null;
 
   return (
-    <div className={cn("flex flex-wrap items-center gap-2", className)}>
+    <div className="flex basis-full gap-2 pl-[3.75rem] sm:basis-auto sm:pl-0">
       <MembershipActionButton
         action={transferKitchenOwnershipAction}
         fields={{ clerkUserId: member.clerkUserId }}
         confirmMessage={`Make ${member.name} the owner? You'll become a cook and won't be able to manage this kitchen's settings, invites or connections.`}
-        variant="outline"
-        size="sm"
+        variant="secondary"
       >
         Make owner
       </MembershipActionButton>
@@ -216,7 +132,6 @@ function CookActions({ member, className }: { member: HouseholdMemberView; class
         fields={{ clerkUserId: member.clerkUserId }}
         confirmMessage={`Remove ${member.name} from this kitchen? They'll lose access right away. Their reviews and meal history stay.`}
         variant="ghost"
-        size="sm"
       >
         Remove
       </MembershipActionButton>
@@ -238,7 +153,7 @@ function CookAvatar({
       <img
         src={imageUrl}
         alt=""
-        className="h-9 w-9 shrink-0 rounded-full object-cover"
+        className="size-11 shrink-0 rounded-full object-cover"
       />
     );
   }
@@ -246,7 +161,7 @@ function CookAvatar({
   return (
     <span
       aria-hidden
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground"
+      className="flex size-11 shrink-0 items-center justify-center rounded-full bg-secondary text-lg font-semibold text-secondary-foreground"
     >
       {name.charAt(0).toUpperCase()}
     </span>

@@ -1,5 +1,10 @@
 import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+/** Our own radius names, so a later `rounded-*` replaces an earlier one. */
+const twMerge = extendTailwindMerge({
+  extend: { theme: { radius: ["tile", "panel", "hero"] } },
+});
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));

@@ -17,6 +17,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { submitWithoutReset, useActionResult, useSafeActionState } from "@/components/use-action-result";
 import {
@@ -78,7 +79,7 @@ export function KitchenSettingsForm({
   }
 
   return (
-    <div className="relative flex flex-col items-center rounded-[28px] border border-border/60 bg-secondary/20 px-5 py-7 text-center sm:px-8">
+    <div className="relative flex flex-col items-center gap-2 py-1 text-center">
       <input
         ref={fileInputRef}
         type="file"
@@ -93,46 +94,38 @@ export function KitchenSettingsForm({
         type="button"
         onClick={() => fileInputRef.current?.click()}
         disabled={isUploading}
-        className="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 disabled:cursor-wait"
+        className="press relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card disabled:cursor-wait"
         aria-label="Upload kitchen logo"
       >
         {logoUrl ? (
           // Blob uploads are public kitchen assets.
           // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={logoUrl}
-            alt="Kitchen logo"
-            className="h-28 w-28 rounded-full object-cover shadow-soft sm:h-32 sm:w-32"
-          />
+          <img src={logoUrl} alt="Kitchen logo" className="size-28 rounded-full object-cover" />
         ) : (
-          <div className="flex h-28 w-28 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-soft sm:h-32 sm:w-32">
-            <Soup className="h-12 w-12" />
-          </div>
+          <span className="flex size-28 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <Icon icon={Soup} size="xl" />
+          </span>
         )}
-        <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
-          {isUploading ? (
-            <Loader2 className="h-6 w-6 animate-spin" />
-          ) : (
-            <Camera className="h-6 w-6" />
-          )}
+        <span className="absolute -bottom-1 -right-1 flex size-11 items-center justify-center rounded-full border-4 border-card bg-secondary text-secondary-foreground">
+          <Icon icon={isUploading ? Loader2 : Camera} size="sm" className={isUploading ? "animate-spin" : undefined} />
         </span>
       </button>
       <Dialog open={isNameDialogOpen} onOpenChange={setIsNameDialogOpen}>
         <DialogTrigger asChild>
           <button
             type="button"
-            className="mt-1 inline-flex items-center gap-2 rounded-lg px-2 py-1 font-[family-name:var(--font-serif)] text-2xl font-semibold tracking-tight transition hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="press inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-2xl font-bold leading-tight outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={`Edit kitchen name: ${name}`}
           >
             <span>{name}</span>
-            <Pencil className="h-4 w-4" aria-hidden />
+            <Icon icon={Pencil} size="sm" className="text-muted-foreground" />
           </button>
         </DialogTrigger>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Edit kitchen name</DialogTitle>
           </DialogHeader>
-          <form onSubmit={submitWithoutReset(nameAction)} className="mt-6 space-y-4">
+          <form onSubmit={submitWithoutReset(nameAction)} className="mt-5 space-y-4">
             <div>
               <label
                 htmlFor="kitchen-name"
@@ -149,7 +142,7 @@ export function KitchenSettingsForm({
                 autoFocus
               />
             </div>
-            <Button type="submit" disabled={isSavingName}>{isSavingName ? "Saving..." : "Save"}</Button>
+            <Button type="submit" size="lg" className="w-full" disabled={isSavingName}>{isSavingName ? "Saving..." : "Save"}</Button>
           </form>
         </DialogContent>
       </Dialog>

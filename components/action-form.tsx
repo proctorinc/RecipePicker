@@ -3,9 +3,9 @@
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useFormStatus } from "react-dom";
-import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ActivityIndicator } from "@/components/activity-indicator";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { useActionResult, useSafeActionState } from "@/components/use-action-result";
 import { type ActionState } from "@/lib/actions/types";
@@ -80,8 +80,8 @@ function SubmitButton({
   const { pending } = useFormStatus();
 
   return (
-    <Button type="submit" variant={variant} size={size} className={className} disabled={pending}>
-      {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+    <Button type="submit" variant={variant} size={size} className={className} disabled={pending} aria-busy={pending || undefined}>
+      {pending ? <ActivityIndicator size="sm" /> : null}
       {children}
     </Button>
   );

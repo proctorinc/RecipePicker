@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Soup, Star } from "lucide-react";
+import { ChevronDown, type LucideIcon, Plus, Settings2, Soup, Sparkles, Star } from "lucide-react";
 
+import { AppTransitionLink } from "@/components/app-transition-link";
+import { ThemeSwitch } from "@/components/theme";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { HouseholdCookRatingView } from "@/types/view-models";
@@ -11,11 +13,13 @@ export function KitchenSummaryMenu({
   householdName,
   householdLogoUrl,
   cooks,
+  showAiPicker,
   size,
 }: {
   householdName: string;
   householdLogoUrl: string | null;
   cooks: HouseholdCookRatingView[];
+  showAiPicker: boolean;
   size: "small" | "large";
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -44,27 +48,22 @@ export function KitchenSummaryMenu({
   }, []);
 
   return (
-    <div ref={menuRef} className={cn("relative", isSmall && "static")}>
+    <div ref={menuRef} className={cn("relative min-w-0", isSmall && "static")}>
       <button
         type="button"
         aria-expanded={isOpen}
         aria-haspopup="dialog"
         aria-label={`Show ${householdName} cooks and ratings`}
         onClick={() => setIsOpen((open) => !open)}
-        className={cn(
-          "flex items-center rounded-xl text-left font-[family-name:var(--font-serif)] transition hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          isSmall ? "gap-1.5 px-1 py-1 text-base font-semibold" : "gap-3 p-1",
-        )}
+        className="press flex h-11 max-w-full items-center gap-2 rounded-full pl-1 pr-3 text-left text-lg font-bold outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring immersive:hover:bg-white/15 immersive:focus-visible:ring-white"
       >
-        <KitchenLogo logoUrl={householdLogoUrl} size={size} />
-        <span className={isSmall ? "max-w-44 truncate" : "text-lg font-semibold"}>
-          {householdName}
-        </span>
-        <Icon
-          icon={ChevronDown}
-          size="xs"
-          className={cn("text-muted-foreground transition-transform", isOpen && "rotate-180")}
+        <KitchenLogo
+          logoUrl={householdLogoUrl}
+          size="small"
+          className="immersive:bg-primary-foreground immersive:text-primary dark:immersive:bg-primary dark:immersive:text-primary-foreground"
         />
+        <span className={cn("truncate", isSmall ? "max-w-52" : "hidden xl:inline")}>{householdName}</span>
+        <Icon icon={ChevronDown} size="sm" className={cn("transition-transform duration-200", isOpen && "rotate-180")} />
       </button>
 
       {isOpen ? (
@@ -72,68 +71,95 @@ export function KitchenSummaryMenu({
           role="dialog"
           aria-label={`${householdName} summary`}
           className={cn(
-            "absolute z-50 overflow-hidden rounded-3xl border border-border bg-background shadow-soft",
-            isSmall
-              ? "left-1/2 top-[calc(100%+0.35rem)] w-[min(calc(100vw-2rem),24rem)] -translate-x-1/2"
-              : "left-0 top-[calc(100%+0.5rem)] w-96",
+            "absolute z-50 max-h-[calc(100dvh-6rem)] animate-menu-in overflow-y-auto overscroll-contain rounded-panel border border-border bg-popover p-5 text-popover-foreground",
+            isSmall ? "inset-x-3 top-full mx-auto max-w-sm" : "left-0 top-[calc(100%+0.5rem)] w-96",
           )}
         >
-          <div className="flex items-center gap-4 border-b border-border/70 bg-muted/30 px-5 py-4">
-            <KitchenLogo logoUrl={householdLogoUrl} size="feature" />
-            <div>
-              <p className="text-xs font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                Your kitchen
-              </p>
-              <h2 className="font-[family-name:var(--font-serif)] text-2xl font-semibold">
-                {householdName}
-              </h2>
-            </div>
+          <div className="flex items-center gap-3">
+            <KitchenLogo logoUrl={householdLogoUrl} size="large" />
+            <h2 className="min-w-0 break-words text-2xl font-bold leading-tight">{householdName}</h2>
           </div>
-          <div className="p-3">
-            <h3 className="px-2 pb-2 text-sm font-semibold">Cooks</h3>
-            <ul className="space-y-1">
-              {cooks.map((cook) => (
-                <li key={cook.clerkUserId} className="flex items-center gap-3 rounded-2xl px-2 py-2">
-                  <CookAvatar name={cook.name} imageUrl={cook.imageUrl} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">
-                      {cook.name}
-                      {cook.isCurrentUser ? " (You)" : ""}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {cook.ratingCount} {cook.ratingCount === 1 ? "rating" : "ratings"}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1 text-sm font-semibold">
-                    <Star className="h-4 w-4 fill-amber-400 text-amber-500" aria-hidden />
-                    {cook.averageRating ?? "—"}
-                  </div>
-                </li>
-              ))}
-            </ul>
+
+          <h3 className="sr-only">Cooks</h3>
+          <ul className="mt-3">
+            {cooks.map((cook) => (
+              <li key={cook.clerkUserId} className="flex items-center gap-3 py-2">
+                <CookAvatar name={cook.name} imageUrl={cook.imageUrl} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">
+                    {cook.name}
+                    {cook.isCurrentUser ? " (You)" : ""}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {cook.ratingCount} {cook.ratingCount === 1 ? "rating" : "ratings"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 font-semibold">
+                  <Icon icon={Star} size="sm" className="fill-current text-warning dark:text-gold" />
+                  {cook.averageRating ?? "—"}
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {/* The main nav only has room for these on wide screens. */}
+          <nav aria-label="More" className="lg:hidden mt-2 border-t border-border pt-2">
+            <MenuLink href="/recipe/new" icon={Plus} label="Add a recipe" onSelect={closeMenu} />
+            {showAiPicker ? <MenuLink href="/picker" icon={Sparkles} label="AI Picker" onSelect={closeMenu} /> : null}
+            <MenuLink href="/settings" icon={Settings2} label="Settings" onSelect={closeMenu} />
+          </nav>
+
+          <div className="mt-2 border-t border-border pt-4">
+            <p aria-hidden="true" className="mb-2 font-semibold">Appearance</p>
+            <ThemeSwitch />
           </div>
         </section>
       ) : null}
     </div>
   );
+
+  function closeMenu() {
+    setIsOpen(false);
+  }
 }
 
-function KitchenLogo({ logoUrl, size }: { logoUrl: string | null; size: "small" | "large" | "feature" }) {
-  const dimensions = size === "small" ? "h-8 w-8" : size === "large" ? "h-11 w-11" : "h-16 w-16";
-  const iconSize = size === "small" ? "sm" : size === "large" ? "md" : "xl";
+function MenuLink({ href, icon, label, onSelect }: {
+  href: string;
+  icon: LucideIcon;
+  label: string;
+  onSelect: () => void;
+}) {
+  return (
+    <AppTransitionLink
+      href={href}
+      onClick={onSelect}
+      className="press flex h-12 items-center gap-3 rounded-tile px-2 font-semibold outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Icon icon={icon} size="md" />
+      {label}
+    </AppTransitionLink>
+  );
+}
+
+function KitchenLogo({ logoUrl, size, className }: {
+  logoUrl: string | null;
+  size: "small" | "large";
+  className?: string;
+}) {
+  const dimensions = size === "small" ? "size-9" : "size-12";
 
   if (logoUrl) {
     return (
       // The uploaded image comes from the kitchen's trusted Blob URL.
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={logoUrl} alt="" className={`${dimensions} shrink-0 rounded-full object-cover shadow-sm`} />
+      <img src={logoUrl} alt="" className={cn("shrink-0 rounded-full object-cover", dimensions)} />
     );
   }
 
   return (
-    <div className={`flex ${dimensions} shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm`}>
-      <Icon icon={Soup} size={iconSize} />
-    </div>
+    <span className={cn("flex shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground", dimensions, className)}>
+      <Icon icon={Soup} size={size === "small" ? "md" : "lg"} />
+    </span>
   );
 }
 
@@ -147,7 +173,7 @@ function CookAvatar({ name, imageUrl }: { name: string; imageUrl: string | null 
   }
 
   return (
-    <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-semibold text-secondary-foreground">
+    <span aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-secondary font-semibold text-secondary-foreground">
       {name.charAt(0).toUpperCase()}
     </span>
   );
