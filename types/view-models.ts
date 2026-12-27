@@ -133,7 +133,8 @@ export type RecipeDetailView = {
     name: string | null;
     sourceType: "board" | "section";
   }>;
-  pin: { pinterestPinId: string };
+  /** False once the recipe is on Pinterest. */
+  canPublishToPinterest: boolean;
   title: string;
   imageUrl: string | null;
   previewImageUrl: string | null;
@@ -290,9 +291,9 @@ export type BoardSyncSummary = {
 
 export type RecipeOpsListItem = {
   recipeId: string;
-  pinId: string;
   title: string;
-  boardId: string;
+  /** Null for recipes that are not on Pinterest. */
+  boardId: string | null;
   status: PinStatus;
   isFlagged: boolean;
   updatedAt: string | null;
@@ -365,9 +366,9 @@ export type RecipeExtractionFeedbackCategory =
 
 export type RecipeOpsDetail = {
   recipeId: string;
-  pinId: string;
   title: string;
-  boardId: string;
+  /** Null for recipes that are not on Pinterest. */
+  boardId: string | null;
   status: PinStatus;
   imageUrl: string | null;
   sourceUrl: string | null;

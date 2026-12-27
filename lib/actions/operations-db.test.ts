@@ -29,7 +29,7 @@ vi.mock("@/lib/server/media", async () => ({
   ...await vi.importActual<typeof import("@/lib/server/media")>("@/lib/server/media"),
   deleteUploadedImage: mockDeleteUploadedImage,
 }));
-vi.mock("@/lib/server/queries", () => ({ getRecipeHouseholdPinId: vi.fn() }));
+vi.mock("@/lib/server/queries", () => ({ isHouseholdRecipe: vi.fn() }));
 vi.mock("@/lib/server/extract", () => ({ extractRecipes: vi.fn() }));
 vi.mock("@/lib/server/custom-recipe", () => ({ createCustomRecipe: vi.fn(), publishPersonalRecipe: vi.fn() }));
 vi.mock("@/lib/server/recipe-parse-jobs", () => ({}));

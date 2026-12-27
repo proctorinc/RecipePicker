@@ -39,6 +39,7 @@ type HomeFeedProps = {
   hasLead?: boolean;
   onClearSearch: () => void;
   onPageChange: (page: FeedPinsPage) => void;
+  canConnectPinterest: boolean;
 };
 
 export function HomeFeed({
@@ -50,6 +51,7 @@ export function HomeFeed({
   hasLead = false,
   onClearSearch,
   onPageChange,
+  canConnectPinterest,
 }: HomeFeedProps) {
   const { items, hasMore } = page;
   const measuredColumnCount = useSyncExternalStore(subscribeToResize, getColumnCount, getServerColumnCount);
@@ -135,6 +137,7 @@ export function HomeFeed({
       <FeedEmptyState
         isFiltered={query !== "" || hasActiveFeedFilters(filters)}
         isCollection={tagId !== undefined}
+        canConnectPinterest={canConnectPinterest}
         onClearSearch={onClearSearch}
       />
     );
@@ -214,9 +217,10 @@ function getEntrance(index: number) {
     : {};
 }
 
-function FeedEmptyState({ isFiltered, isCollection, onClearSearch }: {
+function FeedEmptyState({ isFiltered, isCollection, canConnectPinterest, onClearSearch }: {
   isFiltered: boolean;
   isCollection: boolean;
+  canConnectPinterest: boolean;
   onClearSearch: () => void;
 }) {
   if (isFiltered) {
@@ -232,10 +236,18 @@ function FeedEmptyState({ isFiltered, isCollection, onClearSearch }: {
   }
 
   return (
-    <EmptyCard title="No recipes yet" text="Add your first recipe to get started.">
+    <EmptyCard title="Welcome to your kitchen" text="Paste links to recipes you like and we'll save them here.">
       <Button asChild>
-        <AppTransitionLink href="/recipe/new">Add a recipe</AppTransitionLink>
+        <AppTransitionLink href="/recipe/new">Add recipes</AppTransitionLink>
       </Button>
+      {canConnectPinterest ? (
+        <AppTransitionLink
+          href="/settings/pinterest"
+          className="mt-2 flex min-h-11 items-center rounded-full px-4 text-muted-foreground underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          or connect Pinterest
+        </AppTransitionLink>
+      ) : null}
     </EmptyCard>
   );
 }
@@ -245,7 +257,7 @@ function EmptyCard({ title, text, children }: { title: string; text: string; chi
     <Card className="flex animate-rise flex-col items-center px-6 py-12 text-center">
       <h2 className="text-2xl font-bold">{title}</h2>
       <p className="mt-1.5 text-muted-foreground">{text}</p>
-      {children ? <div className="mt-5">{children}</div> : null}
+      {children ? <div className="mt-5 flex flex-col items-center">{children}</div> : null}
     </Card>
   );
 }

@@ -52,7 +52,7 @@ export default async function RecipeOpsDetailPage({ params }: { params: Promise<
             {detail.latestExtractionStatus ? capitalize(detail.latestExtractionStatus.replaceAll("_", " ")) : "None yet"}
           </Fact>
           {detail.latestFetchAt ? <Fact label="Last fetch"><LocalDateTime value={detail.latestFetchAt} /></Fact> : null}
-          <Fact label="Board"><span className="break-all">{detail.boardId}</span></Fact>
+          <Fact label="Board"><span className="break-all">{detail.boardId ?? "Added here"}</span></Fact>
         </FactList>
         <div className="mt-4 flex flex-wrap gap-2">
           <ActionForm action={recipeAction} fields={{ recipeId: String(detail.recipeId) }}>

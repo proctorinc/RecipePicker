@@ -12,7 +12,7 @@ function getParent(pathname: string) {
   if (segments[0] !== "settings" || segments.length < 2) return null;
   if (segments[1] === "recipes" && segments.length > 2) return { href: "/settings/recipes", label: "Recipes" };
   if (segments[1] === "pinterest" && segments.length > 3) return { href: "/settings/pinterest/syncs", label: "Sync history" };
-  if (segments[1] === "pinterest" && segments.length > 2) return { href: "/settings/pinterest", label: "Pinterest" };
+  if (segments[1] === "pinterest" && segments.length > 2) return { href: "/settings/pinterest", label: "Integrations" };
   return { href: "/settings", label: "Settings" };
 }
 

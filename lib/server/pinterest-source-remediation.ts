@@ -156,12 +156,13 @@ const PARSE_FINISH_ALLOWANCE_MS = 10_000;
  */
 export async function isRecipeTouchedByUsers(db: Pick<Database, "get">, recipeId: string) {
   const recipe = await db.get<RecipeRow & {
+    added_via: string | null;
     updated_at: string;
     parsed_at: string | null;
     user_version_count: number;
     reviewed_ingredient_count: number;
   } | undefined>(sql`
-    SELECT ${RECIPE_USER_DATA_COLUMNS}, r.updated_at, i.updated_at AS parsed_at,
+    SELECT ${RECIPE_USER_DATA_COLUMNS}, r.added_via, r.updated_at, i.updated_at AS parsed_at,
            (SELECT count(*) FROM household_recipe_versions v WHERE v.recipe_id = r.recipe_id AND v.version_number > 1) AS user_version_count,
            (SELECT count(*) FROM household_recipe_ingredients g WHERE g.recipe_id = r.recipe_id
              AND (g.review_disposition <> 'pending' OR g.matched_by = 'manual_entry')) AS reviewed_ingredient_count
@@ -170,7 +171,8 @@ export async function isRecipeTouchedByUsers(db: Pick<Database, "get">, recipeId
     WHERE r.recipe_id = ${recipeId}
   `);
   if (!recipe) return false;
-  return userDataEvidence(recipe).hasUserManagedData
+  return recipe.added_via !== null
+    || userDataEvidence(recipe).hasUserManagedData
     || Number(recipe.user_version_count) > 0
     || Number(recipe.reviewed_ingredient_count) > 0
     || (recipe.parsed_at !== null
@@ -285,25 +287,26 @@ export async function planPinterestSourceRemediation(sqlitePath?: string): Promi
 
 /** Run inside a transaction. */
 export async function deleteDuplicateData(db: Pick<Database, "run">, recipeIds: string[], pinIds: string[]) {
+  // Extraction history can belong to the recipe, its pin, or both.
+  const owned = sql`(recipe_id IN (${valuesList(recipeIds)}) OR pin_id IN (${valuesList(pinIds)}))`;
   if (recipeIds.length) {
     const recipes = valuesList(recipeIds);
     for (const table of RECIPE_TABLES) {
       await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE recipe_id IN (${recipes})`);
     }
-    await db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${recipes})`);
   }
-  if (pinIds.length) {
-    const pins = valuesList(pinIds);
-    const extractions = sql`SELECT extraction_id FROM household_recipe_extractions WHERE pin_id IN (${pins})`;
-    const sources = sql`SELECT source_id FROM household_recipe_sources WHERE pin_id IN (${pins})`;
+  if (recipeIds.length || pinIds.length) {
+    const extractions = sql`SELECT extraction_id FROM household_recipe_extractions WHERE ${owned}`;
+    const sources = sql`SELECT source_id FROM household_recipe_sources WHERE ${owned}`;
     await db.run(sql`DELETE FROM household_recipe_extraction_feedback WHERE extraction_id IN (${extractions})`);
     await db.run(sql`DELETE FROM household_recipe_parse_job_items WHERE last_extraction_id IN (${extractions})`);
     await db.run(sql`DELETE FROM household_recipe_extraction_attempts WHERE extraction_id IN (${extractions}) OR source_id IN (${sources})`);
     for (const table of PIN_TABLES) {
-      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE pin_id IN (${pins})`);
+      await db.run(sql`DELETE FROM ${sql.identifier(table)} WHERE ${owned}`);
     }
-    await db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${pins})`);
   }
+  if (recipeIds.length) await db.run(sql`DELETE FROM household_recipes WHERE recipe_id IN (${valuesList(recipeIds)})`);
+  if (pinIds.length) await db.run(sql`DELETE FROM household_pins WHERE pin_id IN (${valuesList(pinIds)})`);
 }
 
 export async function applyPinterestSourceRemediation(args: {

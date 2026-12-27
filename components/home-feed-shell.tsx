@@ -56,6 +56,7 @@ type HomeFeedShellProps = {
   initialFilters?: FeedFiltersValue;
   tagId?: string;
   header?: ReactNode;
+  canConnectPinterest?: boolean;
 };
 
 export function HomeFeedShell({
@@ -65,6 +66,7 @@ export function HomeFeedShell({
   initialFilters = defaultFeedFilters,
   tagId,
   header,
+  canConnectPinterest = false,
 }: HomeFeedShellProps) {
   // The page on screen always stays together with the search that produced it.
   const [view, setView] = useState<FeedView>({
@@ -292,6 +294,7 @@ export function HomeFeedShell({
           hasLead={hasLead}
           onClearSearch={clearSearch}
           onPageChange={handlePageChange}
+          canConnectPinterest={canConnectPinterest}
         />
       )}
     </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, Carrot, type LucideIcon, Pin, Settings2, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
+import { BookOpen, Carrot, type LucideIcon, Plug, Settings2, ShieldCheck, Sparkles, UserRound, UsersRound } from "lucide-react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { useNavPathname } from "@/components/sliding-nav";
@@ -16,10 +16,10 @@ const items: NavItem[] = [
 ];
 
 const elevatedItems: NavItem[] = [
-  { href: "/settings/pinterest", label: "Pinterest", icon: Pin },
   { href: "/settings/ingredients", label: "Ingredients", icon: Carrot },
   { href: "/settings/ai", label: "AI", icon: Sparkles },
   { href: "/settings/recipes", label: "Recipes", icon: BookOpen },
+  { href: "/settings/pinterest", label: "Integrations", icon: Plug },
 ];
 
 /** The section list beside every settings page on wide screens. Phones use the /settings page itself. */

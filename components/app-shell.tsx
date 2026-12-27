@@ -34,12 +34,20 @@ export async function AppShell({
 }) {
   const kitchen = { householdName, householdLogoUrl, cooks, showAiPicker };
 
+  const addButton = (
+    <Button asChild size="icon" aria-label="Add recipes" title="Add recipes">
+      <AppTransitionLink href="/recipe/new">
+        <Icon icon={Plus} size="md" />
+      </AppTransitionLink>
+    </Button>
+  );
+
   return (
     <RecipeHeaderBackButtonProvider>
       <AppShellProgress />
       {/* `isolate` keeps page glows above the page background and below its content. */}
       <div className="relative isolate min-h-screen">
-        <MobileAwareAppHeader mobileLogo={<KitchenSummaryMenu {...kitchen} size="small" />}>
+        <MobileAwareAppHeader mobileLogo={<KitchenSummaryMenu {...kitchen} size="small" />} mobileAction={addButton}>
           <div className="mx-auto grid h-[5.5rem] max-w-[82rem] grid-cols-[1fr_auto_1fr] items-center gap-4 px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-1">
               <RecipeHeaderBackButton />
@@ -47,11 +55,7 @@ export async function AppShell({
             </div>
             <DesktopNav showAiPicker={showAiPicker} showSettings={showSettings} />
             <div className="flex items-center justify-end gap-3">
-              <Button asChild size="icon" aria-label="Add a recipe" title="Add a recipe">
-                <AppTransitionLink href="/recipe/new">
-                  <Icon icon={Plus} size="md" />
-                </AppTransitionLink>
-              </Button>
+              {addButton}
               <AppShellUserButton />
             </div>
           </div>

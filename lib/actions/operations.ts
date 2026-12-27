@@ -82,7 +82,7 @@ import {
   resumeRecipeParseJob,
 } from "@/lib/server/recipe-parse-jobs";
 import { sendRecipeParseJobRequestedEvent } from "@/src/inngest/events";
-import { getRecipeHouseholdPinId } from "@/lib/server/queries";
+import { isHouseholdRecipe } from "@/lib/server/queries";
 import { extractRecipes } from "@/lib/server/extract";
 import { derivePinStatus } from "@/lib/server/status";
 import { createCustomRecipe, publishPersonalRecipe } from "@/lib/server/custom-recipe";
@@ -293,8 +293,8 @@ export const createCustomRecipeAction = withActionLogging(
     if (!title || ingredients.length === 0 || steps.length === 0) {
       return { status: "error", message: "Add a title, ingredient, and instruction." };
     }
-    if (!imageFile && !imageUrl) {
-      return { status: "error", message: "Add a recipe image before publishing." };
+    if (boardId && !imageFile && !imageUrl) {
+      return { status: "error", message: "Add a photo before publishing to Pinterest." };
     }
     if (sourceUrl) {
       try {
@@ -331,11 +331,11 @@ export const createCustomRecipeAction = withActionLogging(
           ? `Recipe saved, but not published. ${result.publishError}`
           : result.published
             ? "Recipe published to Pinterest and added to your library."
-            : "Personal recipe saved to your library.",
+            : "Recipe saved to your library.",
         data: { recipeId: result.recipeId },
       };
     } catch (error) {
-      return toErrorState(error, "Unable to create and publish this recipe.");
+      return toErrorState(error, "Unable to save this recipe.");
     }
   },
   {
@@ -408,13 +408,9 @@ export const toggleRecipeFlagAction = withActionLogging(
             eq(table.householdId, context.householdId),
           ),
           with: {
-            pin: {
-              with: {
-                recipeExtractions: {
-                  orderBy: (table, { desc }) => [desc(table.createdAt)],
-                  limit: 1,
-                },
-              },
+            recipeExtractions: {
+              orderBy: (table, { desc }) => [desc(table.createdAt)],
+              limit: 1,
             },
             recipeInstructions: {
               with: {
@@ -430,7 +426,7 @@ export const toggleRecipeFlagAction = withActionLogging(
           return { status: "error", message: "Recipe not found." };
         }
 
-        const latestExtraction = recipe.pin.recipeExtractions[0];
+        const latestExtraction = recipe.recipeExtractions[0];
         const status = derivePinStatus({
           removedAt: recipe.removedAt,
           hasRecipe: Boolean(recipe.recipeInstructions),
@@ -2213,15 +2209,7 @@ export const saveExtractionFeedbackAction = withActionLogging(
       const recipe = await db.query.householdRecipes.findFirst({
         where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
         with: {
-          pin: {
-            with: {
-              recipeExtractions: {
-                columns: {
-                  extractionId: true,
-                },
-              },
-            },
-          },
+          recipeExtractions: { columns: { extractionId: true } },
         },
       });
 
@@ -2230,7 +2218,7 @@ export const saveExtractionFeedbackAction = withActionLogging(
       }
 
       if (extractionId) {
-        const allowedExtractionIds = new Set(recipe.pin.recipeExtractions.map((extraction) => extraction.extractionId));
+        const allowedExtractionIds = new Set(recipe.recipeExtractions.map((extraction) => extraction.extractionId));
         if (!allowedExtractionIds.has(extractionId)) {
           return { status: "error", message: "That run is no longer available for feedback." };
         }
@@ -2322,7 +2310,6 @@ export const createRecipeEventsAction = withActionLogging(
             ),
           columns: {
             recipeId: true,
-            pinId: true,
           },
         });
 
@@ -2441,7 +2428,6 @@ export const createRecipeReviewAction = withActionLogging(
         where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
         columns: {
           recipeId: true,
-          pinId: true,
         },
       });
 
@@ -2974,7 +2960,7 @@ async function runRecipeExtraction(formData: FormData, rerun: boolean): Promise<
 
   try {
     const { household: context } = await requireOwnerOrAdminSettingsAccess();
-    if (!(await getRecipeHouseholdPinId(recipeId))) {
+    if (!(await isHouseholdRecipe(recipeId))) {
       return { status: "error", message: `Recipe ${recipeId} was not found.` };
     }
     const result = await extractRecipes({ householdId: context.householdId, recipeId, rerun });
@@ -3006,7 +2992,8 @@ function buildRecipeVersionSnapshot(recipe: {
   title: string | null;
   description: string | null;
   imageUrl: string | null;
-  pin: { title: string | null; description: string | null; dominantColor: string | null; link: string | null; mediaJson: string | null; rawJson: string };
+  sourceUrl: string | null;
+  pin: { title: string | null; description: string | null; dominantColor: string | null; link: string | null; mediaJson: string | null; rawJson: string } | null;
   recipeInstructions: {
     title: string | null; description: string | null; imageUrl: string | null;
     canonicalUrl: string | null; yieldText: string | null; prepTime: string | null; cookTime: string | null; totalTime: string | null;
@@ -3015,13 +3002,13 @@ function buildRecipeVersionSnapshot(recipe: {
   } | null;
 }) {
   const instructions = recipe.recipeInstructions;
-  const imageSources = resolveRecipeImageSources(recipe.imageUrl, instructions?.imageUrl, recipe.pin.mediaJson, recipe.pin.rawJson);
+  const imageSources = resolveRecipeImageSources(recipe.imageUrl, instructions?.imageUrl, recipe.pin?.mediaJson, recipe.pin?.rawJson);
   return {
-    title: recipe.title ?? recipe.pin.title ?? instructions?.title ?? "Untitled recipe",
-    description: recipe.description ?? recipe.pin.description ?? instructions?.description ?? null,
+    title: recipe.title ?? recipe.pin?.title ?? instructions?.title ?? "Untitled recipe",
+    description: recipe.description ?? recipe.pin?.description ?? instructions?.description ?? null,
     imageUrl: imageSources.imageUrl,
-    sourceUrl: instructions?.canonicalUrl ?? recipe.pin.link,
-    dominantColor: recipe.pin.dominantColor,
+    sourceUrl: instructions?.canonicalUrl ?? recipe.sourceUrl ?? recipe.pin?.link ?? null,
+    dominantColor: recipe.pin?.dominantColor ?? null,
     yieldText: instructions?.yieldText ?? null,
     prepTime: instructions?.prepTime ?? null,
     cookTime: instructions?.cookTime ?? null,

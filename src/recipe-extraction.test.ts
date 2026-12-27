@@ -1,6 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const mocks = vi.hoisted(() => ({ safeFetch: vi.fn(), launch: vi.fn() }));
+
+vi.mock("@/lib/server/safe-fetch", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/server/safe-fetch")>(),
+  assertPublicUrl: async (value: string) => new URL(value),
+  safeFetch: mocks.safeFetch,
+}));
+vi.mock("playwright-core", () => ({ chromium: { launch: mocks.launch } }));
+
 import { extractRecipeFromHtml, extractRecipeWithFallbacks } from "@/src/recipe-extraction";
+
+function fakeBrowser(page: object) {
+  return {
+    newBrowserCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }),
+    newContext: async () => ({ routeWebSocket: vi.fn(), on: vi.fn(), newPage: async () => page }),
+    close: vi.fn().mockResolvedValue(undefined),
+  };
+}
 
 const directRecipeHtml = `
 <!doctype html>
@@ -104,18 +121,13 @@ describe("recipe extraction", () => {
   });
 
   it("short-circuits after a high-confidence direct fetch", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      url: "https://example.com/recipe",
-      headers: new Headers({ "content-type": "text/html" }),
-      text: async () => directRecipeHtml,
+    mocks.safeFetch.mockResolvedValue({
+      ok: true, status: 200, url: "https://example.com/recipe", contentType: "text/html", body: Buffer.from(directRecipeHtml),
     });
-    vi.stubGlobal("fetch", fetchMock);
 
     const page = {
       goto: vi.fn().mockResolvedValue(undefined),
+      url: () => "https://example.com/recipe",
       waitForTimeout: vi.fn().mockResolvedValue(undefined),
       screenshot: vi.fn().mockResolvedValue(Buffer.from("preview")),
       locator: vi.fn().mockImplementation(() => ({
@@ -123,35 +135,20 @@ describe("recipe extraction", () => {
         nth: () => ({ click: vi.fn().mockResolvedValue(undefined) }),
       })),
     };
-    const browser = {
-      newPage: vi.fn().mockResolvedValue(page),
-      close: vi.fn().mockResolvedValue(undefined),
-    };
-    const launch = vi.fn().mockResolvedValue(browser);
-    vi.doMock("playwright", () => ({
-      chromium: { launch },
-    }));
+    mocks.launch.mockResolvedValue(fakeBrowser(page));
 
     const result = await extractRecipeWithFallbacks("https://example.com/recipe");
 
     expect(result.status).toBe("recipe_extracted");
     expect(result.confidence).toBe("high");
-    expect(launch).toHaveBeenCalledTimes(1);
+    expect(mocks.launch).toHaveBeenCalledTimes(1);
     expect(result.attempts.some((attempt) => Boolean(attempt.pagePreviewDataUrl))).toBe(true);
   });
 
   it("falls back to browser-rendered extraction when direct fetch fails", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        statusText: "Forbidden",
-        url: "https://example.com/recipe",
-        headers: new Headers({ "content-type": "text/html" }),
-        text: async () => "",
-      });
-    vi.stubGlobal("fetch", fetchMock);
+    mocks.safeFetch.mockResolvedValueOnce({
+      ok: false, status: 403, url: "https://example.com/recipe", contentType: "text/html", body: Buffer.from(""),
+    });
 
     const click = vi.fn().mockResolvedValue(undefined);
     const locator = vi.fn().mockImplementation(() => ({
@@ -168,14 +165,7 @@ describe("recipe extraction", () => {
       locator,
       url: vi.fn().mockReturnValue("https://example.com/recipe"),
     };
-    const browser = {
-      newPage: vi.fn().mockResolvedValue(page),
-      close: vi.fn().mockResolvedValue(undefined),
-    };
-    const launch = vi.fn().mockResolvedValue(browser);
-    vi.doMock("playwright", () => ({
-      chromium: { launch },
-    }));
+    mocks.launch.mockResolvedValue(fakeBrowser(page));
 
     const result = await extractRecipeWithFallbacks("https://example.com/recipe");
 

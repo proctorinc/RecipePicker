@@ -100,9 +100,9 @@ export default async function PinterestSettingsPage({
 
   return (
     <>
-      <PageIntro title="Pinterest" />
+      <PageIntro title="Integrations" />
 
-      <SettingsPanel title="Account" order={1}>
+      <SettingsPanel title="Pinterest" description="Optional. Bring in recipes from your boards." order={1}>
         <FactList>
           <Fact label="Status">
             <Badge variant={connectionTone(connection.status)}>
@@ -173,7 +173,7 @@ export default async function PinterestSettingsPage({
         title="Sync"
         order={3}
         description={connection.status === "not_connected"
-          ? "Connect Pinterest to start syncing boards."
+          ? "Once connected, new pins from your chosen boards are added for you."
           : `New pins are checked ${syncFrequency}. A full sync runs every night.`}
       >
         <div className="divide-y divide-border [&>*]:py-4 [&>:first-child]:pt-0 [&>:last-child]:pb-0">

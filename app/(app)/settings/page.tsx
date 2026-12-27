@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { BookOpen, Carrot, House, Pin, ShieldCheck, Sparkles, UsersRound, WandSparkles } from "lucide-react";
+import { BookOpen, Carrot, House, Plug, ShieldCheck, Sparkles, UsersRound, WandSparkles } from "lucide-react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { PageIntro } from "@/components/page-shell";
@@ -56,9 +56,6 @@ export default async function SettingsPage() {
           <SettingsLinkRow href="/settings/members" icon={House} label="Kitchen" value={context.householdName} />
         ) : null}
         <SettingsLinkRow href="/settings/members#members" icon={UsersRound} label="Members" value={members.length} />
-        {managed ? (
-          <SettingsLinkRow href="/settings/pinterest" icon={Pin} label="Pinterest" {...describePinterest(managed.pinterest.status, managed.syncedBoardCount)} />
-        ) : null}
       </SettingsLinkGroup>
 
       {managed ? (
@@ -66,6 +63,7 @@ export default async function SettingsPage() {
           <SettingsLinkRow href="/settings/ingredients" icon={Carrot} label="Ingredients" {...describeReviews(managed.ingredientReviews)} />
           <SettingsLinkRow href="/settings/ai" icon={Sparkles} label="AI" {...describeAi(managed.ai.status, managed.ai.providerLabel)} />
           <SettingsLinkRow href="/settings/recipes" icon={BookOpen} label="Recipes" {...describeReviews(managed.recipeReviews)} />
+          <SettingsLinkRow href="/settings/pinterest" icon={Plug} label="Integrations" {...describePinterest(managed.pinterest.status, managed.syncedBoardCount)} />
         </SettingsLinkGroup>
       ) : null}
 
@@ -113,10 +111,10 @@ function ProfilePhoto({ name, imageUrl }: { name: string; imageUrl: string | nul
 }
 
 function describePinterest(status: PinterestConnectionStatus, syncedBoardCount: number) {
-  if (status === "not_connected") return { value: "Not connected" };
+  if (status === "not_connected") return { value: "Optional" };
   if (status !== "active") return { value: "Needs attention", needsAttention: true };
   if (syncedBoardCount === 0) return { value: "Choose boards", needsAttention: true };
-  return { value: `${syncedBoardCount} ${syncedBoardCount === 1 ? "board" : "boards"}` };
+  return { value: `Pinterest, ${syncedBoardCount} ${syncedBoardCount === 1 ? "board" : "boards"}` };
 }
 
 function describeAi(status: AiConnectionStatus, providerLabel: string | null) {

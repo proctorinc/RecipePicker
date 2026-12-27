@@ -100,11 +100,19 @@ describe("createCustomRecipe", () => {
 
     expect(result.published).toBe(false);
     expect(result.publishError).toContain("Check your board");
-    expect((await recipes())[0].pin?.pinterestPinId).toBe(`personal:${result.recipeId}`);
+    expect((await recipes())[0].pin).toBeNull();
 
     await publishPersonalRecipe({ householdId: "home", recipeId: result.recipeId, boardId: "b1" });
     expect((await recipes())[0].pin?.pinterestPinId).toBe("pin_1");
     expect(mockPut).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves without a photo, and refuses a link that is already in the library", async () => {
+    const manual = { ...input(null), imageUrl: null, sourceUrl: "https://example.com/soup?utm_source=x" };
+    await createCustomRecipe(manual);
+    expect((await recipes())[0]).toMatchObject({ pinId: null, imageUrl: null, addedVia: "url", sourceUrlKey: "https://example.com/soup" });
+    expect(mockPut).not.toHaveBeenCalled();
+    await expect(createCustomRecipe({ ...manual, sourceUrl: "https://example.com/soup/" })).rejects.toThrow("already in your library");
   });
 
   it("uploads nothing when the board cannot be published to", async () => {
@@ -153,13 +161,13 @@ async function importPin(recipeId: string, options: { updatedAt?: string; remove
     await db.insert(pinterestSyncRuns).values({ syncRunId: "run", householdId: "home", trigger: "manual", status: "success", startedAt: NOW }).run();
     await db.insert(pinterestSyncRecipeChanges).values({ syncRunId: "run", recipeId: "imported", changeType: "created", createdAt: NOW }).run();
     await db.insert(householdRecipeSources).values({
-      sourceId: "source", householdId: "home", pinId: "home:pin_1", originalUrl: link, fetchStatus: "success", fetchedAt: NOW,
+      sourceId: "source", householdId: "home", recipeId: "imported", pinId: "home:pin_1", originalUrl: link, fetchStatus: "success", fetchedAt: NOW,
     }).run();
     await db.insert(householdRecipeExtractions).values({
-      ...base, extractionId: "extraction", pinId: "home:pin_1", sourceId: "source", status: "success", candidateCount: 1, payloadJson: "{}",
+      ...base, extractionId: "extraction", recipeId: "imported", pinId: "home:pin_1", sourceId: "source", status: "success", candidateCount: 1, payloadJson: "{}",
     }).run();
     await db.insert(householdRecipeExtractionAttempts).values({
-      ...base, extractionId: "extraction", pinId: "home:pin_1", sourceId: "source", status: "success", fetchStrategy: "http", payloadJson: "{}",
+      ...base, extractionId: "extraction", recipeId: "imported", pinId: "home:pin_1", sourceId: "source", status: "success", fetchStrategy: "http", payloadJson: "{}",
     }).run();
     await db.insert(householdRecipeInstructions).values({ ...base, recipeId: "imported", sourceId: "source", rawRecipeJson: "{}", updatedAt: NOW }).run();
     await db.insert(householdRecipeIngredients).values({
@@ -235,6 +243,7 @@ it("releases the recipe when no valid token can be obtained", async () => {
   const { recipeId } = await createCustomRecipe(input(null));
   mockWithToken.mockRejectedValueOnce(new Error("token refresh failed"));
   await expect(publishPersonalRecipe({ householdId: "home", recipeId, boardId: "b1" })).rejects.toThrow();
-  expect((await recipes())[0].pin?.pinterestPinId).toBe(`personal:${recipeId}`);
+  expect((await recipes())[0].pin).toBeNull();
+  expect(await withDb((db) => db.query.householdPins.findMany())).toEqual([]);
   expect(mockCreatePin).not.toHaveBeenCalled();
 });

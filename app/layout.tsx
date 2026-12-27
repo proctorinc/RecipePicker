@@ -16,7 +16,7 @@ const parkinsans = Parkinsans({
 export const metadata: Metadata = {
   title: "Recipe Picker",
   applicationName: "Recipe Picker",
-  description: "Your kitchen's recipes, meal calendar and shopping list in one place.",
+  description: "Save recipes from any website, keep them in one place, and pick what to cook next.",
   appleWebApp: { title: "Recipes" },
 };
 

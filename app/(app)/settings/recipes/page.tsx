@@ -1,5 +1,6 @@
 import { PageIntro } from "@/components/page-shell";
 import { RecipeOpsTable } from "@/components/recipe-ops-table";
+import { ADDED_HERE_BOARD } from "@/lib/recipe-board-filter";
 import { requireOwnerOrAdminSettingsAccess } from "@/lib/server/access";
 import { getRecipeOpsList, getRecipeParseJobSummaries, getStoredBoards } from "@/lib/server/queries";
 import { isAuthorizationError } from "@/lib/server/errors";
@@ -27,12 +28,15 @@ export default async function RecipeSettingsPage({
     getRecipeParseJobSummaries(),
   ]);
   const boardLabelById = new Map(boards.map((board) => [board.boardId, board.name ?? board.boardId]));
-  const boardOptions = [...new Set(items.map((item) => item.boardId))]
+  const boardOptions = [...new Set(items.flatMap((item) => item.boardId ?? []))]
     .sort((left, right) => (boardLabelById.get(left) ?? left).localeCompare(boardLabelById.get(right) ?? right))
     .map((boardId) => ({
       value: boardId,
       label: boardLabelById.get(boardId) ?? boardId,
     }));
+  if (items.some((item) => item.boardId === null)) {
+    boardOptions.unshift({ value: ADDED_HERE_BOARD, label: "Added here" });
+  }
 
   return (
     <>

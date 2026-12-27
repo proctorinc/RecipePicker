@@ -11,9 +11,11 @@ const HEADER_CLASS =
 export function MobileAwareAppHeader({
   children,
   mobileLogo,
+  mobileAction,
 }: {
   children: ReactNode;
   mobileLogo: ReactNode;
+  mobileAction: ReactNode;
 }) {
   useHeaderScrollState();
 
@@ -25,6 +27,7 @@ export function MobileAwareAppHeader({
           <RecipeHeaderBackButton />
         </div>
         {mobileLogo}
+        <div className="absolute right-3">{mobileAction}</div>
       </header>
     </>
   );

@@ -107,7 +107,6 @@ const DEFAULT_FEED_PAGE_SIZE = 50;
 const MAX_FEED_PAGE_SIZE = 100;
 const PINTEREST_FOLDER_SOURCE = "pinterest";
 const PIN_CONTENT_COLUMNS = {
-  pinterestPinId: true,
   title: true,
   description: true,
   link: true,
@@ -267,25 +266,19 @@ export async function getRecipeDetail(
             isNull(table.removedAt),
           ),
         with: {
-          pin: {
-            columns: PIN_CONTENT_COLUMNS,
-            with: {
-              recipeExtractions: {
-                columns: {
-                  status: true,
-                  method: true,
-                  selected: true,
-                  sourceId: true,
-                  contentVariant: true,
-                  lowConfidence: true,
-                  failureReason: true,
-                  warningsJson: true,
-                },
-                orderBy: (table, { desc: orderDesc }) => [
-                  orderDesc(table.createdAt),
-                ],
-              },
+          pin: { columns: PIN_CONTENT_COLUMNS },
+          recipeExtractions: {
+            columns: {
+              status: true,
+              method: true,
+              selected: true,
+              sourceId: true,
+              contentVariant: true,
+              lowConfidence: true,
+              failureReason: true,
+              warningsJson: true,
             },
+            orderBy: (table, { desc: orderDesc }) => [orderDesc(table.createdAt)],
           },
           folderMemberships: {
             where: (table, { eq }) => eq(table.source, PINTEREST_FOLDER_SOURCE),
@@ -324,8 +317,8 @@ export async function getRecipeDetail(
     const versions = withLiveContent(row, content, storedVersions);
     const primaryVersion = versions[versions.length - 1];
     const primaryIngredientText = getVersionIngredientText(primaryVersion, content.ingredients);
-    const latestExtraction = row.pin.recipeExtractions[0];
-    const selectedExtraction = row.pin.recipeExtractions.find(
+    const latestExtraction = row.recipeExtractions[0];
+    const selectedExtraction = row.recipeExtractions.find(
       (extraction) => extraction.selected && extraction.sourceId === row.recipeInstructions?.sourceId,
     ) ?? latestExtraction;
     const reviewerNames = await getReviewerNameMap(row.reviews);
@@ -337,8 +330,8 @@ export async function getRecipeDetail(
     const imageSources = resolveRecipeImageSources(
       row.imageUrl,
       row.recipeInstructions?.imageUrl,
-      row.pin.mediaJson,
-      row.pin.rawJson,
+      row.pin?.mediaJson,
+      row.pin?.rawJson,
     );
     const status = derivePinStatus({
       removedAt: row.removedAt,
@@ -365,17 +358,17 @@ export async function getRecipeDetail(
         }))
         .sort((left, right) => left.name.localeCompare(right.name)),
       folderPath,
-      pin: { pinterestPinId: row.pin.pinterestPinId },
+      canPublishToPinterest: row.pinId === null,
       title: content.title,
       imageUrl: content.imageUrl,
       previewImageUrl: imageSources.previewImageUrl,
       description: content.description,
       author: row.recipeInstructions?.author ?? null,
       siteName: row.recipeInstructions?.siteName ?? null,
-      sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
+      sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.sourceUrl ?? row.pin?.link ?? null,
       status,
       isFlagged: row.isFlagged,
-      dominantColor: row.pin.dominantColor,
+      dominantColor: row.pin?.dominantColor ?? null,
       yieldText: row.recipeInstructions?.yieldText ?? null,
       prepTime: row.recipeInstructions?.prepTime ?? null,
       cookTime: row.recipeInstructions?.cookTime ?? null,
@@ -446,8 +439,8 @@ export const getPublicRecipeDetail = cache(async function getPublicRecipeDetail(
         previewImageUrl = resolveRecipeImageSources(
           row.imageUrl,
           row.recipeInstructions?.imageUrl,
-          row.pin.mediaJson,
-          row.pin.rawJson,
+          row.pin?.mediaJson,
+          row.pin?.rawJson,
         ).previewImageUrl;
       }
     }
@@ -751,12 +744,12 @@ export async function getShoppingCartPage(): Promise<ShoppingCartPageView> {
       eventId: event.eventId,
       date: event.date,
       recipeId: event.recipeId,
-      recipeTitle: event.recipe.title ?? event.recipe.pin.title ?? event.recipe.recipeInstructions?.title ?? "Untitled recipe",
+      recipeTitle: event.recipe.title ?? event.recipe.pin?.title ?? event.recipe.recipeInstructions?.title ?? "Untitled recipe",
       recipeImageUrl: resolveRecipeImageSources(
         event.recipe.imageUrl,
         event.recipe.recipeInstructions?.imageUrl,
-        event.recipe.pin.mediaJson,
-        event.recipe.pin.rawJson,
+        event.recipe.pin?.mediaJson,
+        event.recipe.pin?.rawJson,
       ).imageUrl,
     }));
     const allItems = buildShoppingCartItems(events.flatMap((event) => {
@@ -839,7 +832,6 @@ export async function getRecipeOpsList(
 
         return {
           recipeId: row.recipeId,
-          pinId: row.pinterestPinId,
           title: getSummaryTitle(row),
           boardId: row.pinterestBoardId,
           status,
@@ -928,7 +920,7 @@ export async function getPinterestSyncRunDetail(syncRunId: string) {
         const recipe = recipeById.get(change.recipeId);
         return {
           ...change,
-          title: recipe?.title ?? recipe?.pin.title ?? recipe?.recipeInstructions?.title ?? "Untitled recipe",
+          title: recipe?.title ?? recipe?.pin?.title ?? recipe?.recipeInstructions?.title ?? "Untitled recipe",
           recipeExists: Boolean(recipe),
         };
       }),
@@ -1103,33 +1095,30 @@ export async function getRecipeOpsDetail(
             eq(table.householdId, context.householdId),
           ),
         with: {
-          pin: {
+          pin: true,
+          recipeExtractions: {
+            orderBy: (table, { desc: orderDesc }) => [
+              orderDesc(table.createdAt),
+            ],
             with: {
-              recipeExtractions: {
+              attempts: {
+                orderBy: (table, { desc: orderDesc }) => [
+                  orderDesc(table.qualityScore),
+                  orderDesc(table.createdAt),
+                ],
+              },
+              feedback: {
                 orderBy: (table, { desc: orderDesc }) => [
                   orderDesc(table.createdAt),
                 ],
-                with: {
-                  attempts: {
-                    orderBy: (table, { desc: orderDesc }) => [
-                      orderDesc(table.qualityScore),
-                      orderDesc(table.createdAt),
-                    ],
-                  },
-                  feedback: {
-                    orderBy: (table, { desc: orderDesc }) => [
-                      orderDesc(table.createdAt),
-                    ],
-                  },
-                },
-              },
-              recipeSources: {
-                orderBy: (table, { desc: orderDesc }) => [
-                  orderDesc(table.fetchedAt),
-                ],
-                limit: 1,
               },
             },
+          },
+          recipeSources: {
+            orderBy: (table, { desc: orderDesc }) => [
+              orderDesc(table.fetchedAt),
+            ],
+            limit: 1,
           },
           recipeInstructions: {
             with: {
@@ -1162,8 +1151,8 @@ export async function getRecipeOpsDetail(
       return null;
     }
 
-    const latestExtraction = row.pin.recipeExtractions[0];
-    const latestSource = row.pin.recipeSources[0];
+    const latestExtraction = row.recipeExtractions[0];
+    const latestSource = row.recipeSources[0];
     const ingredientReviewCount = getIngredientReviewCount(
       row.recipeInstructions?.ingredients,
     );
@@ -1190,21 +1179,20 @@ export async function getRecipeOpsDetail(
 
     return {
       recipeId: row.recipeId,
-      pinId: row.pin.pinterestPinId,
       title:
         row.title ??
-        row.pin.title ??
+        row.pin?.title ??
         row.recipeInstructions?.title ??
         "Untitled recipe",
-      boardId: row.pin.pinterestBoardId,
+      boardId: row.pin?.pinterestBoardId ?? null,
       status,
       imageUrl: resolveRecipeImageSources(
         row.imageUrl,
         row.recipeInstructions?.imageUrl,
-        row.pin.mediaJson,
-        row.pin.rawJson,
+        row.pin?.mediaJson,
+        row.pin?.rawJson,
       ).imageUrl,
-      sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.pin.link,
+      sourceUrl: row.recipeInstructions?.canonicalUrl ?? row.sourceUrl ?? row.pin?.link ?? null,
       latestPagePreviewDataUrl: latestSource?.pagePreviewDataUrl ?? null,
       recipeSummary:
         row.description ??
@@ -1301,7 +1289,7 @@ export async function getRecipeOpsDetail(
           qualitySignals: parseJsonRecord(attempt.qualitySignalsJson),
           payload: parseJsonRecord(attempt.payloadJson),
         })) ?? [],
-      history: row.pin.recipeExtractions.map((extraction) => ({
+      history: row.recipeExtractions.map((extraction) => ({
         extractionId: extraction.extractionId,
         createdAt: extraction.createdAt,
         status: extraction.status,
@@ -1411,7 +1399,7 @@ export async function getRecipeParseJobDetail(jobId: string): Promise<RecipePars
       })
         .from(householdRecipeParseJobItems)
         .innerJoin(householdRecipes, eq(householdRecipes.recipeId, householdRecipeParseJobItems.recipeId))
-        .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+        .leftJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
         .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
         .where(eq(householdRecipeParseJobItems.jobId, jobId))
         .orderBy(asc(householdRecipeParseJobItems.position)),
@@ -1551,26 +1539,16 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   }
 }
 
-export async function getRecipeHouseholdPinId(
-  recipeId: string,
-): Promise<string | null> {
+export async function isHouseholdRecipe(recipeId: string): Promise<boolean> {
   const context = await requireHouseholdContext();
   const { db, sqlite } = await openDatabase();
 
   try {
-    const row = await db.query.householdRecipes
-      .findFirst({
-        where: (table, { and, eq }) =>
-          and(
-            eq(table.recipeId, recipeId),
-            eq(table.householdId, context.householdId),
-          ),
-        columns: {
-          pinId: true,
-        },
-      });
-
-    return row?.pinId ?? null;
+    const row = await db.query.householdRecipes.findFirst({
+      where: (table, { and, eq }) => and(eq(table.recipeId, recipeId), eq(table.householdId, context.householdId)),
+      columns: { recipeId: true },
+    });
+    return Boolean(row);
   } finally {
     await sqlite.close();
   }
@@ -1817,7 +1795,7 @@ export async function getIngredientReviewQueue(
             columns: { title: true, canonicalUrl: true },
             with: {
               recipe: {
-                columns: { title: true },
+                columns: { title: true, sourceUrl: true },
                 with: {
                   pin: { columns: { title: true, link: true } },
                 },
@@ -1848,7 +1826,7 @@ export async function getIngredientReviewQueue(
         recipeId: ingredient.recipeId,
         recipeTitle:
           ingredient.recipeInstructions.recipe.title ??
-          ingredient.recipeInstructions.recipe.pin.title ??
+          ingredient.recipeInstructions.recipe.pin?.title ??
           ingredient.recipeInstructions.title ??
           "Untitled recipe",
         originalText: ingredient.originalText,
@@ -1900,7 +1878,9 @@ export async function getIngredientReviewQueue(
           ) ?? 1,
         sourceUrl:
           ingredient.recipeInstructions.canonicalUrl ??
-          ingredient.recipeInstructions.recipe.pin.link,
+          ingredient.recipeInstructions.recipe.sourceUrl ??
+          ingredient.recipeInstructions.recipe.pin?.link ??
+          null,
       };
     });
 
@@ -1982,13 +1962,16 @@ async function getSortedFeedOrder(
     .sort(compareFeedRows);
 }
 
+/** Pinned recipes sort by their pin's last change. Others keep the date they were added, so edits don't move them. */
+const feedUpdatedAt = sql<string>`coalesce(${householdPins.updatedAt}, ${householdRecipes.createdAt})`;
+
 type FeedCandidate = Pick<FeedOrderRow, "recipeId" | "updatedAt" | "searchMatches">;
 
 async function listFeedRecipes(db: DatabaseHandle, where: SQL | undefined): Promise<FeedCandidate[]> {
   const rows = await db
-    .select({ recipeId: householdRecipes.recipeId, updatedAt: householdPins.updatedAt })
+    .select({ recipeId: householdRecipes.recipeId, updatedAt: feedUpdatedAt })
     .from(householdRecipes)
-    .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+    .leftJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
     .where(where);
   return rows.map((row) => ({ ...row, searchMatches: [] }));
 }
@@ -2022,19 +2005,19 @@ async function searchFeedRecipes(
   const [recipes, ingredients, canonicalIngredients] = await Promise.all([
     db.select({
       recipeId: householdRecipes.recipeId,
-      updatedAt: householdPins.updatedAt,
+      updatedAt: feedUpdatedAt,
       title: householdRecipes.title,
       description: householdRecipes.description,
       pinTitle: householdPins.title,
       pinDescription: householdPins.description,
-      link: householdPins.link,
+      link: sql<string | null>`coalesce(${householdRecipes.sourceUrl}, ${householdPins.link})`,
       instructionsTitle: householdRecipeInstructions.title,
       instructionsDescription: householdRecipeInstructions.description,
       siteName: householdRecipeInstructions.siteName,
       canonicalUrl: householdRecipeInstructions.canonicalUrl,
     })
       .from(householdRecipes)
-      .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+      .leftJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
       .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
       .where(where),
     db.select({
@@ -2128,7 +2111,7 @@ async function loadFeedCards(db: DatabaseHandle, householdId: string, pageRows: 
     if (!recipe || !state) return [];
     return [{
       recipeId,
-      pinId: recipe.pinterestPinId,
+      pinId: recipe.pinterestPinId ?? recipeId,
       title: getSummaryTitle(recipe),
       imageUrl: images.get(recipeId)?.imageUrl ?? null,
       previewImageUrl: images.get(recipeId)?.previewImageUrl ?? null,
@@ -2667,7 +2650,7 @@ function toRecipeReviewView(
       title: string | null;
       mediaJson: string | null;
       rawJson: string;
-    };
+    } | null;
     recipeInstructions: {
       title: string | null;
       imageUrl: string | null;
@@ -2679,14 +2662,14 @@ function toRecipeReviewView(
 ): RecipeReviewView {
   const recipeTitle =
     recipe.title ??
-    recipe.pin.title ??
+    recipe.pin?.title ??
     recipe.recipeInstructions?.title ??
     "Untitled recipe";
   const recipeImageSources = resolveRecipeImageSources(
     recipe.imageUrl,
     recipe.recipeInstructions?.imageUrl,
-    recipe.pin.mediaJson,
-    recipe.pin.rawJson,
+    recipe.pin?.mediaJson,
+    recipe.pin?.rawJson,
   );
   const canManage = canManageReview(review.reviewedByClerkUserId, context);
 
@@ -2760,7 +2743,7 @@ function toRecipeHistoryEventView(
         description: string | null;
         mediaJson: string | null;
         rawJson: string;
-      };
+      } | null;
       recipeInstructions: {
         title: string | null;
         description: string | null;
@@ -2787,19 +2770,19 @@ function toRecipeHistoryEventView(
 ): RecipeHistoryEventView {
   const recipeTitle =
     event.recipe.title ??
-    event.recipe.pin.title ??
+    event.recipe.pin?.title ??
     event.recipe.recipeInstructions?.title ??
     "Untitled recipe";
   const recipeImageSources = resolveRecipeImageSources(
     event.recipe.imageUrl,
     event.recipe.recipeInstructions?.imageUrl,
-    event.recipe.pin.mediaJson,
-    event.recipe.pin.rawJson,
+    event.recipe.pin?.mediaJson,
+    event.recipe.pin?.rawJson,
   );
   const detailText =
     event.recipe.recipeInstructions?.siteName ??
     event.recipe.description ??
-    event.recipe.pin.description ??
+    event.recipe.pin?.description ??
     event.recipe.recipeInstructions?.description ??
     null;
   const review = event.review
@@ -2988,7 +2971,7 @@ async function selectRecipeSummaries(db: DatabaseHandle, where: SQL | undefined)
     pinterestPinId: householdPins.pinterestPinId,
     pinterestBoardId: householdPins.pinterestBoardId,
     pinTitle: householdPins.title,
-    link: householdPins.link,
+    link: sql<string | null>`coalesce(${householdRecipes.sourceUrl}, ${householdPins.link})`,
     dominantColor: householdPins.dominantColor,
     mediaJson: householdPins.mediaJson,
     instructionsTitle: householdRecipeInstructions.title,
@@ -2997,7 +2980,7 @@ async function selectRecipeSummaries(db: DatabaseHandle, where: SQL | undefined)
     canonicalUrl: householdRecipeInstructions.canonicalUrl,
   })
     .from(householdRecipes)
-    .innerJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
+    .leftJoin(householdPins, eq(householdPins.pinId, householdRecipes.pinId))
     .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
     .where(where);
 }
@@ -3010,7 +2993,7 @@ function getSummaryTitle(recipe: RecipeSummaryRow) {
 async function resolveSummaryImages(db: DatabaseHandle, recipes: RecipeSummaryRow[]) {
   const pinIds = recipes
     .filter((recipe) => getPinImageSources(recipe.mediaJson, null).imageUrl === null)
-    .map((recipe) => recipe.pinId);
+    .flatMap((recipe) => recipe.pinId ?? []);
   const rawRows = pinIds.length === 0
     ? []
     : await db.select({ pinId: householdPins.pinId, rawJson: householdPins.rawJson })
@@ -3024,7 +3007,7 @@ async function resolveSummaryImages(db: DatabaseHandle, recipes: RecipeSummaryRo
       recipe.imageUrl,
       recipe.instructionsImageUrl,
       recipe.mediaJson,
-      rawJsonByPinId.get(recipe.pinId),
+      rawJsonByPinId.get(recipe.pinId ?? ""),
     ),
   ]));
 }
@@ -3047,7 +3030,7 @@ async function getRatingAggregates(db: DatabaseHandle, householdId: string, reci
   ]));
 }
 
-async function getRecipeStatuses(
+export async function getRecipeStatuses(
   db: DatabaseHandle,
   householdId: string,
   where: SQL | undefined,
@@ -3067,7 +3050,7 @@ async function getRecipeStatuses(
       .leftJoin(householdRecipeInstructions, eq(householdRecipeInstructions.recipeId, householdRecipes.recipeId))
       .leftJoin(householdRecipeExtractions, sql`${householdRecipeExtractions.extractionId} = (
         SELECT latest.extraction_id FROM household_recipe_extractions AS latest
-        WHERE latest.pin_id = ${householdRecipes.pinId}
+        WHERE latest.recipe_id = ${householdRecipes.recipeId}
         ORDER BY latest.created_at DESC LIMIT 1
       )`)
       .where(where),
@@ -3118,6 +3101,7 @@ type RecipeContentRow = {
   title: string | null;
   description: string | null;
   imageUrl: string | null;
+  sourceUrl: string | null;
   createdAt: string;
   pin: {
     title: string | null;
@@ -3126,7 +3110,7 @@ type RecipeContentRow = {
     dominantColor: string | null;
     mediaJson: string | null;
     rawJson: string;
-  };
+  } | null;
   recipeInstructions: {
     title: string | null;
     description: string | null;
@@ -3164,11 +3148,11 @@ type RecipeContentRow = {
 function toRecipeContent(row: RecipeContentRow): RecipeContent {
   const instructions = row.recipeInstructions;
   return {
-    title: row.title ?? row.pin.title ?? instructions?.title ?? "Untitled recipe",
-    description: row.description ?? row.pin.description ?? instructions?.description ?? null,
-    imageUrl: resolveRecipeImageSources(row.imageUrl, instructions?.imageUrl, row.pin.mediaJson, row.pin.rawJson).imageUrl,
-    sourceUrl: instructions?.canonicalUrl ?? row.pin.link,
-    dominantColor: row.pin.dominantColor,
+    title: row.title ?? row.pin?.title ?? instructions?.title ?? "Untitled recipe",
+    description: row.description ?? row.pin?.description ?? instructions?.description ?? null,
+    imageUrl: resolveRecipeImageSources(row.imageUrl, instructions?.imageUrl, row.pin?.mediaJson, row.pin?.rawJson).imageUrl,
+    sourceUrl: instructions?.canonicalUrl ?? row.sourceUrl ?? row.pin?.link ?? null,
+    dominantColor: row.pin?.dominantColor ?? null,
     yieldText: instructions?.yieldText ?? null,
     prepTime: instructions?.prepTime ?? null,
     cookTime: instructions?.cookTime ?? null,

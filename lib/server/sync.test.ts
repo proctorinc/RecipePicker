@@ -163,7 +163,7 @@ describe("syncBoard", () => {
         expect(
           memberships
             .map((membership) => ({
-              pinId: membership.recipe.pin.pinterestPinId,
+              pinId: membership.recipe.pin!.pinterestPinId,
               folderName: membership.folder.name,
               sourceType: membership.folder.sourceType,
             }))

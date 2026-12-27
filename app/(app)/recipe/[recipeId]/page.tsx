@@ -47,7 +47,7 @@ export default async function RecipePage({
     notFound();
   }
 
-  const publishOptions = recipe.pin.pinterestPinId.startsWith("personal:")
+  const publishOptions = recipe.canPublishToPinterest
     ? await getCustomRecipeBoardOptions()
     : null;
 

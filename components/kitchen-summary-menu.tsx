@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, type LucideIcon, Plus, Settings2, Sparkles, Star } from "lucide-react";
+import { ChevronDown, type LucideIcon, Settings2, Sparkles, Star } from "lucide-react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
 import { SpoonMark } from "@/components/kitchen-mark";
@@ -63,7 +63,7 @@ export function KitchenSummaryMenu({
           size="small"
           className="immersive:text-white"
         />
-        <span className={cn("truncate", isSmall ? "max-w-52" : "hidden xl:inline")}>{householdName}</span>
+        <span className={cn("truncate", isSmall ? "max-w-[calc(100vw-13rem)]" : "hidden xl:inline")}>{householdName}</span>
         <Icon icon={ChevronDown} size="sm" className={cn("transition-transform duration-200", isOpen && "rotate-180")} />
       </button>
 
@@ -105,7 +105,6 @@ export function KitchenSummaryMenu({
 
           {/* The main nav only has room for these on wide screens. */}
           <nav aria-label="More" className="lg:hidden mt-2 border-t border-border pt-2">
-            <MenuLink href="/recipe/new" icon={Plus} label="Add a recipe" onSelect={closeMenu} />
             {showAiPicker ? <MenuLink href="/picker" icon={Sparkles} label="AI Picker" onSelect={closeMenu} /> : null}
             <MenuLink href="/settings" icon={Settings2} label="Settings" onSelect={closeMenu} />
           </nav>

@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import zlib from "node:zlib";
 
 import { UserFacingError } from "@/lib/server/errors";
 
@@ -10,6 +11,8 @@ export type SafeFetchOptions = {
   timeoutMs: number;
   maxRedirects?: number;
   headers?: Record<string, string>;
+  /** Cancels the download, in addition to the timeout. */
+  signal?: AbortSignal;
   /** Overrides the public-address rule. Tests use it to reach a local server. */
   isAllowedAddress?: (address: string) => boolean;
 };
@@ -19,6 +22,8 @@ export type SafeFetchResponse = {
   status: number;
   ok: boolean;
   contentType: string;
+  /** The charset named in the Content-Type header, if any. */
+  charset?: string | null;
   body: Buffer;
 };
 
@@ -61,8 +66,11 @@ export function isPublicIpAddress(address: string) {
 }
 
 /** Checks a URL that other code will fetch. Prefer `safeFetch`, which also checks at connection time. */
-export async function assertPublicUrl(value: string): Promise<URL> {
-  const url = parsePublicUrl(value, isPublicIpAddress);
+export async function assertPublicUrl(
+  value: string,
+  isAllowed: (address: string) => boolean = isPublicIpAddress,
+): Promise<URL> {
+  const url = parsePublicUrl(value, isAllowed);
   if (net.isIP(hostOf(url))) return url;
 
   const addresses = await new Promise<string[]>((resolve, reject) => {
@@ -71,14 +79,15 @@ export async function assertPublicUrl(value: string): Promise<URL> {
       else resolve(results.map((result) => result.address));
     });
   });
-  if (addresses.length === 0 || !addresses.every(isPublicIpAddress)) throw new UserFacingError(UNREACHABLE_MESSAGE);
+  if (addresses.length === 0 || !addresses.every(isAllowed)) throw new UserFacingError(UNREACHABLE_MESSAGE);
   return url;
 }
 
 /** Downloads a user-supplied URL without letting it reach private hosts or exhaust memory. */
 export async function safeFetch(value: string, options: SafeFetchOptions): Promise<SafeFetchResponse> {
   const isAllowed = options.isAllowedAddress ?? isPublicIpAddress;
-  const signal = AbortSignal.timeout(options.timeoutMs);
+  const timeout = AbortSignal.timeout(options.timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const maxRedirects = options.maxRedirects ?? 5;
   let url = parsePublicUrl(value, isAllowed);
 
@@ -162,14 +171,30 @@ function requestOnce(
       });
       response.on("error", fail);
       response.on("aborted", () => fail(new Error("The response ended early.")));
-      response.on("end", () => resolve({
-        url: url.toString(),
-        status,
-        ok: status >= 200 && status < 300,
-        contentType: response.headers["content-type"]?.split(";")[0].trim().toLowerCase() ?? "",
-        body: Buffer.concat(chunks),
-      }));
+      response.on("end", () => {
+        decompress(Buffer.concat(chunks), response.headers["content-encoding"], options.maxBytes).then((body) => resolve({
+          url: url.toString(),
+          status,
+          ok: status >= 200 && status < 300,
+          contentType: response.headers["content-type"]?.split(";")[0].trim().toLowerCase() ?? "",
+          charset: response.headers["content-type"]?.match(/charset\s*=\s*["']?([\w.:-]+)/i)?.[1].toLowerCase() ?? null,
+          body,
+        }), (error: NodeJS.ErrnoException) => error.code === "ERR_BUFFER_TOO_LARGE" ? tooLarge() : fail(error));
+      });
     });
     request.on("error", fail);
+  });
+}
+
+/** Some servers compress even though we ask them not to. The size cap also applies to the expanded body. */
+function decompress(body: Buffer, encoding: string | undefined, maxOutputLength: number): Promise<Buffer> {
+  const name = encoding?.trim().toLowerCase();
+  if (body.length === 0 || (name !== "gzip" && name !== "x-gzip" && name !== "deflate" && name !== "br")) {
+    return Promise.resolve(body);
+  }
+  return new Promise((resolve, reject) => {
+    const done = (error: Error | null, result: Buffer) => (error ? reject(error) : resolve(result));
+    if (name === "br") zlib.brotliDecompress(body, { maxOutputLength }, done);
+    else zlib.unzip(body, { maxOutputLength }, done);
   });
 }

@@ -31,7 +31,7 @@ export default async function JoinHouseholdPage({ params }: { params: Promise<{ 
         description={<>This link expires on <LocalDateTime value={invite.expiresAt} />.</>}
       >
         <p>
-          You'll share its recipes, boards and Pinterest connection.
+          You'll share one recipe library with everyone in this kitchen.
           {invite.currentHouseholdName ? ` You will leave ${invite.currentHouseholdName}.` : null}
         </p>
         <ActionForm action={joinHouseholdInviteAction} fields={{ inviteToken }} buttonSize="lg" buttonClassName="w-full">

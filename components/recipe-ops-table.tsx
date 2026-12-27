@@ -27,6 +27,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { rerunRecipesAction } from "@/lib/actions/operations";
+import { ADDED_HERE_BOARD } from "@/lib/recipe-board-filter";
 import { formatStatusLabel } from "@/lib/server/status";
 import type { ActionState } from "@/lib/actions/types";
 import type { PinStatus, RecipeOpsListItem, RecipeParseJobSummary } from "@/types/view-models";
@@ -88,7 +89,7 @@ export function RecipeOpsTable({
         return false;
       }
 
-      if (boardFilter !== "all" && item.boardId !== boardFilter) {
+      if (boardFilter !== "all" && (item.boardId ?? ADDED_HERE_BOARD) !== boardFilter) {
         return false;
       }
 
@@ -241,7 +242,7 @@ export function RecipeOpsTable({
               <RecipeOpsRow
                 key={item.recipeId}
                 item={item}
-                boardLabel={boardOptions.find((option) => option.value === item.boardId)?.label ?? item.boardId}
+                boardLabel={boardOptions.find((option) => option.value === (item.boardId ?? ADDED_HERE_BOARD))?.label ?? item.boardId ?? "Added here"}
                 selected={selectedRecipeIds.includes(item.recipeId)}
                 onSelectedChange={(checked) => toggleRecipe(item.recipeId, checked)}
               />

@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
     id: "/",
     name: "Recipe Picker",
     short_name: "Recipes",
-    description: "Your kitchen's recipes, meal calendar and shopping list in one place.",
+    description: "Save recipes from any website, keep them in one place, and pick what to cook next.",
     start_url: "/",
     display: "standalone",
     background_color: THEME_COLORS.light,

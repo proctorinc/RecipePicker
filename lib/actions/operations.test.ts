@@ -76,7 +76,7 @@ vi.mock("@/lib/server/pinterest", () => ({
 }));
 
 vi.mock("@/lib/server/queries", () => ({
-  getRecipeHouseholdPinId: vi.fn(),
+  isHouseholdRecipe: vi.fn(),
 }));
 
 vi.mock("@/lib/server/extract", () => ({
@@ -291,7 +291,7 @@ describe("toggleRecipeFlagAction", () => {
   function mockFlagDatabase(recipe: {
     isFlagged: boolean;
     recipeInstructions: { ingredients: Array<{ normalizationStatus: string }> } | null;
-    pin: { recipeExtractions: Array<{ status: string; lowConfidence: boolean }> };
+    recipeExtractions: Array<{ status: string; lowConfidence: boolean }>;
   } | undefined) {
     const run = vi.fn().mockResolvedValue(undefined);
     const where = vi.fn(() => ({ run }));
@@ -313,7 +313,7 @@ describe("toggleRecipeFlagAction", () => {
     const { set, run } = mockFlagDatabase({
       isFlagged: false,
       recipeInstructions: null,
-      pin: { recipeExtractions: [{ status: "extraction_failed", lowConfidence: false }] },
+      recipeExtractions: [{ status: "extraction_failed", lowConfidence: false }],
     });
     const formData = new FormData();
     formData.set("recipeId", "recipe_1");
@@ -331,7 +331,7 @@ describe("toggleRecipeFlagAction", () => {
     const { run } = mockFlagDatabase({
       isFlagged: false,
       recipeInstructions: { ingredients: [] },
-      pin: { recipeExtractions: [{ status: "extracted", lowConfidence: false }] },
+      recipeExtractions: [{ status: "extracted", lowConfidence: false }],
     });
     const formData = new FormData();
     formData.set("recipeId", "recipe_1");
@@ -348,7 +348,7 @@ describe("toggleRecipeFlagAction", () => {
     const { set } = mockFlagDatabase({
       isFlagged: true,
       recipeInstructions: null,
-      pin: { recipeExtractions: [{ status: "extraction_failed", lowConfidence: false }] },
+      recipeExtractions: [{ status: "extraction_failed", lowConfidence: false }],
     });
     const formData = new FormData();
     formData.set("recipeId", "recipe_1");
