@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useLayoutEffect } from "react";
+import { use, useLayoutEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 
 import { RecipeHero, RecipeHeroTitle } from "@/components/recipe-hero";
@@ -21,11 +21,17 @@ export function useSettledPhoto() {
 }
 
 export function RecipePageSkeleton() {
+  const isShownRef = useRef(false);
+  // The app's loading state can already show this skeleton with the photo growing into it.
+  // The recipe's own loading state then waits its turn; one that is on screen never waits for itself.
+  if (!isShownRef.current && photoGrowth) use(photoGrowth);
+
   const pathname = usePathname();
   const pendingPhoto = getPendingPhoto();
   const photo = pendingPhoto?.href.split("?")[0] === pathname ? pendingPhoto : null;
 
   useLayoutEffect(() => {
+    isShownRef.current = true;
     if (!isPhotoGrowing()) return;
     const growth = new Promise<void>((resolve) => window.setTimeout(resolve, PHOTO_GROWTH_MS)).then(() => {
       if (photoGrowth === growth) photoGrowth = null;
