@@ -106,7 +106,7 @@ function ProfilePhoto({ name, imageUrl }: { name: string; imageUrl: string | nul
   }
 
   return (
-    <span aria-hidden className="flex size-14 shrink-0 items-center justify-center rounded-full bg-primary text-2xl font-bold text-primary-foreground">
+    <span aria-hidden className="flex size-14 shrink-0 items-center justify-center rounded-full bg-secondary text-2xl font-bold text-secondary-foreground">
       {name.charAt(0).toUpperCase()}
     </span>
   );

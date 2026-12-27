@@ -73,7 +73,7 @@ export default async function PublicRecipeVersionPage({ params }: Props) {
           ) : null}
         </RecipeSummary>
         {isOlder ? (
-          <p className="rounded-panel bg-gold px-5 py-4 text-gold-foreground">
+          <p className="rounded-panel bg-secondary px-5 py-4 text-secondary-foreground">
             You are viewing version {recipe.versionNumber}.{" "}
             <a className="font-semibold underline underline-offset-4" href={getPublicRecipeUrl(recipe.recipeId, recipe.latestVersionNumber)}>
               View version {recipe.latestVersionNumber}

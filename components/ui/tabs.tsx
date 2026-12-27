@@ -22,7 +22,7 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        "inline-flex min-h-11 items-center justify-center rounded-full px-4 py-2 text-[0.9375rem] font-semibold text-foreground outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-primary data-[state=active]:text-primary-foreground",
+        "inline-flex min-h-11 items-center justify-center rounded-full px-4 py-2 text-[0.9375rem] font-semibold text-muted-foreground outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-card data-[state=active]:text-foreground dark:data-[state=active]:bg-input",
         className,
       )}
       {...props}

@@ -41,7 +41,7 @@ export function SlidingNav({ children, className }: { children: ReactNode; class
       <span
         aria-hidden="true"
         className={cn(
-          "absolute inset-y-0 left-0 my-auto h-[3.125rem] rounded-full bg-primary transition-[transform,width,opacity] duration-300 ease-kitchen",
+          "absolute inset-y-0 left-0 my-auto h-[3.125rem] rounded-full bg-secondary transition-[transform,width,opacity] duration-300 ease-kitchen",
           pill ? "opacity-100" : "opacity-0",
         )}
         style={{ width: pill?.width ?? 0, transform: `translateX(${pill?.left ?? 0}px)` }}

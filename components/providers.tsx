@@ -37,10 +37,10 @@ function AppToaster() {
       position="top-center"
       toastOptions={{
         classNames: {
-          toast: "!rounded-tile !border-0 !bg-primary !font-sans !text-primary-foreground !shadow-control",
-          description: "!text-primary-foreground/80",
-          actionButton: "!rounded-full !bg-primary-foreground !text-primary",
-          cancelButton: "!rounded-full !bg-primary-foreground/15 !text-primary-foreground",
+          toast: "!rounded-tile !border-0 !bg-foreground !font-sans !text-background !shadow-control",
+          description: "!text-background/80",
+          actionButton: "!rounded-full !bg-background !text-foreground",
+          cancelButton: "!rounded-full !bg-background/15 !text-background",
         },
       }}
     />

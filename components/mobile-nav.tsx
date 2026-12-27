@@ -53,7 +53,7 @@ export function MobileNav({
 export function navItemClass(isActive: boolean) {
   return cn(
     "press relative z-10 flex h-[3.125rem] min-w-11 shrink-0 items-center justify-center rounded-full outline-none transition-[padding,color] duration-300 ease-kitchen focus-visible:ring-2 focus-visible:ring-ring",
-    isActive ? "px-4 text-primary-foreground max-[349px]:px-2.5" : "px-2.5 text-muted-foreground",
+    isActive ? "px-4 text-foreground max-[349px]:px-2.5" : "px-2.5 text-muted-foreground",
   );
 }
 

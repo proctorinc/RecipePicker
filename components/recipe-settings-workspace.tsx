@@ -156,7 +156,7 @@ function RecipeContentEditor({ detail }: { detail: RecipeOpsDetail }) {
                   {ingredient.normalizationStatus === "needs_review" ? (
                     <Link
                       href={`/settings/ingredients?recipeId=${encodeURIComponent(detail.recipeId)}`}
-                      className={buttonVariants({ variant: "gold" })}
+                      className={buttonVariants({ variant: "secondary" })}
                     >
                       Resolve
                     </Link>

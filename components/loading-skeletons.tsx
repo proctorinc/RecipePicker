@@ -1,8 +1,7 @@
-import { Soup } from "lucide-react";
 import type { CSSProperties } from "react";
 
+import { SpoonMark } from "@/components/kitchen-mark";
 import { Card } from "@/components/ui/card";
-import { Icon } from "@/components/ui/icon";
 import {
   FEED_LEAD_CLASS,
   getFeedCardAspectClassFromVariant,
@@ -67,9 +66,7 @@ export function FeedCardsSkeleton() {
 export function AppLoadingScreen() {
   return (
     <div role="status" className="flex min-h-[80svh] animate-fade flex-col items-center justify-center gap-4 px-6 text-center">
-      <span className="flex size-16 animate-pulse items-center justify-center rounded-full bg-primary text-primary-foreground">
-        <Icon icon={Soup} size="xl" />
-      </span>
+      <SpoonMark className="size-16 animate-pulse text-primary" />
       <p className="text-muted-foreground">Loading…</p>
     </div>
   );

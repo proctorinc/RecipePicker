@@ -28,7 +28,7 @@ export function DesktopNav({ showAiPicker, showSettings }: { showAiPicker: boole
               aria-current={isActive ? "page" : undefined}
               className={cn(
                 "press relative z-10 flex h-12 items-center rounded-full px-3 text-[0.9375rem] font-semibold outline-none transition-colors duration-300 focus-visible:ring-2 focus-visible:ring-ring lg:px-4",
-                isActive ? "text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground",
                 link.wideOnly && "hidden lg:flex",
               )}
             >

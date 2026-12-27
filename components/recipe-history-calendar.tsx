@@ -568,7 +568,7 @@ function DayTile({
           {day.events.length}
         </span>
       ) : null}
-      {isToday ? <span aria-hidden="true" className="absolute inset-0 rounded-tile border-[3px] border-gold" /> : null}
+      {isToday ? <span aria-hidden="true" className="absolute inset-0 rounded-tile border-[3px] border-primary" /> : null}
       {isSelected ? (
         <span aria-hidden="true" className="absolute inset-0 animate-fade rounded-tile border-[3px] border-primary">
           <span className="absolute bottom-0.5 right-0.5 flex size-6 animate-pop items-center justify-center rounded-full bg-primary text-primary-foreground md:size-8">
@@ -634,7 +634,7 @@ function MealList({
             </AppTransitionLink>
             {event.review ? <RatingPill rating={event.review.ratingValue} className="pointer-events-none absolute right-3 top-3" /> : null}
             {event.canAddReview && !event.review ? (
-              <Button type="button" variant="gold" className="absolute bottom-3 right-3" aria-label={`Review ${event.recipeTitle}`} onClick={() => onReview(event)}>
+              <Button type="button" variant="secondary" className="absolute bottom-3 right-3" aria-label={`Review ${event.recipeTitle}`} onClick={() => onReview(event)}>
                 Review
               </Button>
             ) : null}
@@ -710,7 +710,7 @@ function DayMeal({
           </Button>
         ) : null}
         {!review && event.canAddReview ? (
-          <Button type="button" variant="gold" onClick={onReview}>
+          <Button type="button" variant="secondary" onClick={onReview}>
             Review
           </Button>
         ) : null}

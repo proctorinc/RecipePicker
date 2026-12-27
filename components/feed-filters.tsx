@@ -49,7 +49,7 @@ export function FeedFilters({
         {activeCount > 0 ? (
           <span
             key={activeCount}
-            className="absolute -right-0.5 -top-0.5 flex size-6 animate-pop items-center justify-center rounded-full bg-gold text-sm font-bold text-gold-foreground dark:bg-foreground dark:text-background"
+            className="absolute -right-0.5 -top-0.5 flex size-6 animate-pop items-center justify-center rounded-full bg-foreground text-sm font-bold text-background"
           >
             {activeCount}
           </span>

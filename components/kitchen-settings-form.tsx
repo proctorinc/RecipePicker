@@ -6,9 +6,10 @@ import {
   useTransition,
 } from "react";
 import { unstable_rethrow } from "next/navigation";
-import { Camera, Loader2, Pencil, Soup } from "lucide-react";
+import { Camera, Loader2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 
+import { SpoonMark } from "@/components/kitchen-mark";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -102,9 +103,7 @@ export function KitchenSettingsForm({
           // eslint-disable-next-line @next/next/no-img-element
           <img src={logoUrl} alt="Kitchen logo" className="size-28 rounded-full object-cover" />
         ) : (
-          <span className="flex size-28 items-center justify-center rounded-full bg-primary text-primary-foreground">
-            <Icon icon={Soup} size="xl" />
-          </span>
+          <SpoonMark className="size-28 text-primary" />
         )}
         <span className="absolute -bottom-1 -right-1 flex size-11 items-center justify-center rounded-full border-4 border-card bg-secondary text-secondary-foreground">
           <Icon icon={isUploading ? Loader2 : Camera} size="sm" className={isUploading ? "animate-spin" : undefined} />

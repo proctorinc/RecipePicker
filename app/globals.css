@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* House: warm cream, dark brown, white panels. */
+/* House: warm cream, dark brown, white panels. Olive is only for the logo, main buttons and picked things. */
 :root {
   color-scheme: light;
   --pinterest-sync-indicator-height: 0px;
@@ -13,7 +13,7 @@
   --card-foreground: 14 32% 15%;
   --popover: 0 0% 100%;
   --popover-foreground: 14 32% 15%;
-  --primary: 19 39% 18%;
+  --primary: 66 35% 29%;
   --primary-foreground: 34 100% 97%;
   --secondary: 33 43% 89%;
   --secondary-foreground: 14 32% 15%;
@@ -27,15 +27,14 @@
   --warning: 32 90% 30%;
   --border: 32 37% 86%;
   --input: 32 30% 80%;
-  --ring: 19 39% 18%;
+  --ring: 66 35% 29%;
   --gold: 41 100% 68%;
-  --gold-foreground: 14 32% 15%;
   --scrim: 42 24 15;
   --shadow-control: 0 6px 18px rgb(70 42 24 / 0.14);
   --glow-opacity: 0.24;
 }
 
-/* Night kitchen: near-black brown, glowing photos, butter gold. */
+/* Night kitchen: near-black brown, glowing photos, a lighter olive. */
 .dark {
   color-scheme: dark;
   --background: 22 31% 7%;
@@ -44,7 +43,7 @@
   --card-foreground: 31 72% 94%;
   --popover: 21 23% 15%;
   --popover-foreground: 31 72% 94%;
-  --primary: 41 100% 68%;
+  --primary: 64 37% 63%;
   --primary-foreground: 21 41% 10%;
   --secondary: 22 23% 19%;
   --secondary-foreground: 31 72% 94%;
@@ -58,7 +57,7 @@
   --warning: 36 92% 66%;
   --border: 21 22% 20%;
   --input: 21 20% 30%;
-  --ring: 41 100% 68%;
+  --ring: 64 37% 63%;
   --scrim: 23 16 12;
   --shadow-control: 0 0 0 1px rgb(255 240 225 / 0.05);
   --glow-opacity: 0.6;
@@ -99,7 +98,7 @@ a {
 }
 
 ::selection {
-  background: hsl(var(--gold) / 0.45);
+  background: hsl(var(--primary) / 0.35);
 }
 
 @layer components {

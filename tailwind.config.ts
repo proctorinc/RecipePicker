@@ -46,7 +46,6 @@ const config: Config = {
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
         gold: "hsl(var(--gold))",
-        "gold-foreground": "hsl(var(--gold-foreground))",
       },
       boxShadow: {
         control: "var(--shadow-control)",

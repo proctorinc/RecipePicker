@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, type LucideIcon, Plus, Settings2, Soup, Sparkles, Star } from "lucide-react";
+import { ChevronDown, type LucideIcon, Plus, Settings2, Sparkles, Star } from "lucide-react";
 
 import { AppTransitionLink } from "@/components/app-transition-link";
+import { SpoonMark } from "@/components/kitchen-mark";
 import { ThemeSwitch } from "@/components/theme";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -60,7 +61,7 @@ export function KitchenSummaryMenu({
         <KitchenLogo
           logoUrl={householdLogoUrl}
           size="small"
-          className="immersive:bg-primary-foreground immersive:text-primary dark:immersive:bg-primary dark:immersive:text-primary-foreground"
+          className="immersive:text-white"
         />
         <span className={cn("truncate", isSmall ? "max-w-52" : "hidden xl:inline")}>{householdName}</span>
         <Icon icon={ChevronDown} size="sm" className={cn("transition-transform duration-200", isOpen && "rotate-180")} />
@@ -156,11 +157,7 @@ function KitchenLogo({ logoUrl, size, className }: {
     );
   }
 
-  return (
-    <span className={cn("flex shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground", dimensions, className)}>
-      <Icon icon={Soup} size={size === "small" ? "md" : "lg"} />
-    </span>
-  );
+  return <SpoonMark className={cn("text-primary", dimensions, className)} />;
 }
 
 function CookAvatar({ name, imageUrl }: { name: string; imageUrl: string | null }) {

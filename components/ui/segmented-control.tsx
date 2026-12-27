@@ -34,7 +34,7 @@ export function SegmentedControl<Value extends string | number>({
       {activeIndex >= 0 ? (
         <span
           aria-hidden="true"
-          className="absolute inset-y-1 left-1 rounded-full bg-primary transition-transform duration-300 ease-kitchen"
+          className="absolute inset-y-1 left-1 rounded-full bg-card dark:bg-input transition-transform duration-300 ease-kitchen"
           style={{
             width: `calc((100% - 0.5rem) / ${options.length})`,
             transform: `translateX(${activeIndex * 100}%)`,
@@ -51,7 +51,7 @@ export function SegmentedControl<Value extends string | number>({
           className={cn(
             "relative z-10 flex items-center justify-center gap-1.5 rounded-full px-3 font-semibold outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
             size === "sm" ? "h-10 min-w-11 text-sm" : "h-11 text-[0.9375rem]",
-            option.value === value ? "text-primary-foreground" : "text-foreground",
+            option.value === value ? "text-foreground" : "text-muted-foreground",
           )}
         >
           {option.label}

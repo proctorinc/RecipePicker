@@ -15,8 +15,9 @@ const parkinsans = Parkinsans({
 
 export const metadata: Metadata = {
   title: "Recipe Picker",
-  description:
-    "Browse Pinterest-sourced recipes and manage sync and extraction flows.",
+  applicationName: "Recipe Picker",
+  description: "Your kitchen's recipes, meal calendar and shopping list in one place.",
+  appleWebApp: { title: "Recipes" },
 };
 
 export const viewport: Viewport = {

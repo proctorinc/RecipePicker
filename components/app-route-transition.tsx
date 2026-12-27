@@ -123,7 +123,7 @@ export function AppShellProgress() {
       >
         <div
           className={cn(
-            "h-full w-1/3 rounded-full bg-gold",
+            "h-full w-1/3 rounded-full bg-primary",
             isNavigating && "animate-[route-progress_1.1s_ease-in-out_infinite]",
           )}
         />
